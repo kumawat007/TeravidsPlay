@@ -397,7 +397,7 @@ function getContextualHeaders(targetUrl, env = {}) {
       // Omit cross-origin Referer/Origin for Pixeldrain API; attach optional Basic Auth if configured
       referer = "";
       origin = "";
-      const pdKey = (env.PIXELDRAIN_API_KEY || "").trim();
+      const pdKey = String(env.PIXELDRAIN_API_KEY || "").trim().replace(/^["']|["']$/g, "");
       if (pdKey) {
         authHeader = `Basic ${btoa(":" + pdKey)}`;
       }
@@ -1034,9 +1034,9 @@ async function resolvePixeldrainLink(pixeldrainUrl, env = {}, ctx = null, bypass
     return { success: false, platform: "pixeldrain", message: "Invalid Pixeldrain link ID." };
   }
 
-  const pdKey = (env.PIXELDRAIN_API_KEY || "").trim();
+  const pdKey = String(env.PIXELDRAIN_API_KEY || "").trim().replace(/^["']|["']$/g, "");
   const surlToken = `${target.kind === "list" ? "pl" : "pd"}_${target.id}`;
-  const cacheKeyUrl = `https://teravidsplay-cache.internal/v3/pixeldrain?kind=${target.kind}&id=${encodeURIComponent(target.id)}&auth=${pdKey ? 1 : 0}`;
+  const cacheKeyUrl = `https://teravidsplay-cache.internal/v4/pixeldrain?kind=${target.kind}&id=${encodeURIComponent(target.id)}&auth=${pdKey ? 1 : 0}`;
   if (!bypassCache && typeof caches !== "undefined" && caches.default) {
     try {
       const cached = await caches.default.match(cacheKeyUrl);
@@ -1056,6 +1056,29 @@ async function resolvePixeldrainLink(pixeldrainUrl, env = {}, ctx = null, bypass
   if (pdKey) {
     headers["Authorization"] = `Basic ${btoa(":" + pdKey)}`;
   }
+
+  const canWorkerProxyPixeldrain = async (sampleId) => {
+    if (!pdKey || !sampleId) return false;
+    try {
+      const pResp = await fetchWithTimeout(
+        `https://pixeldrain.com/api/file/${encodeURIComponent(sampleId)}`,
+        {
+          method: "GET",
+          headers: {
+            "User-Agent": DEFAULT_UA,
+            "Range": "bytes=0-0",
+            "Authorization": headers["Authorization"],
+          },
+          redirect: "manual",
+        },
+        4500
+      );
+      try { await pResp.body?.cancel(); } catch (e) {}
+      return pResp.status === 200 || pResp.status === 206;
+    } catch (e) {
+      return false;
+    }
+  };
 
   const buildThumbUrl = (fileId, hasThumb, mirror = "pixeldrain.net") =>
     hasThumb ? `https://${mirror}/api/file/${encodeURIComponent(fileId)}/thumbnail` : "";
@@ -1091,6 +1114,7 @@ async function resolvePixeldrainLink(pixeldrainUrl, env = {}, ctx = null, bypass
           message: "No playable video files found in this Pixeldrain album.",
         };
       }
+      const workerAllowed = await canWorkerProxyPixeldrain(videoFiles[0].id);
       const videos = videoFiles.map((f, idx) => ({
         fileId: String(f.id),
         title: f.name || `Pixeldrain Video ${idx + 1}`,
@@ -1100,7 +1124,7 @@ async function resolvePixeldrainLink(pixeldrainUrl, env = {}, ctx = null, bypass
         fallbackThumbnailUrl: buildThumbUrl(f.id, Boolean(f.thumbnail_href), "pixeldrain.com"),
         stream_url: `https://pixeldrain.net/api/file/${encodeURIComponent(f.id)}`,
         hls_url: "",
-        workerFirst: Boolean(pdKey),
+        workerFirst: workerAllowed,
         source: "pixeldrain-list",
       }));
 
@@ -1171,6 +1195,7 @@ async function resolvePixeldrainLink(pixeldrainUrl, env = {}, ctx = null, bypass
       };
     }
 
+    const workerAllowed = await canWorkerProxyPixeldrain(target.id);
     const payload = {
       success: true,
       platform: "pixeldrain",
@@ -1186,7 +1211,7 @@ async function resolvePixeldrainLink(pixeldrainUrl, env = {}, ctx = null, bypass
           fallbackThumbnailUrl: fallbackThumbUrl,
           stream_url: `https://pixeldrain.net/api/file/${encodeURIComponent(target.id)}`,
           hls_url: "",
-          workerFirst: Boolean(pdKey),
+          workerFirst: workerAllowed,
           source: "pixeldrain",
         },
       ],

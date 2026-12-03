@@ -2208,6 +2208,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let stallWatchdogTimer = null;
   let lastMediaErrorCode = 0;
   let lastStallTimeout = false;
+  let hasPixeldrainCandidate = false;
 
   function clearStallWatchdog() {
     if (stallWatchdogTimer) {
@@ -2248,15 +2249,20 @@ document.addEventListener('DOMContentLoaded', () => {
     clearStallWatchdog();
     candidateIdx++;
     if (candidateIdx >= playbackQueue.length) {
-      if (lastStallTimeout || lastMediaErrorCode === 2) {
+      if (hasPixeldrainCandidate) {
+        showError(
+          lastStallTimeout ? 'Pixeldrain Timed Out (MOOV / ISP)' : 'Pixeldrain Network / Hotlink Error',
+          'Pixeldrain mirrors were blocked/slow on this network (or Worker PIXELDRAIN_API_KEY is on a Free account and got 403 hotlink protection). Try Cloudflare WARP (1.1.1.1) or use a paid Pro/Prepaid key.'
+        );
+      } else if (lastStallTimeout || lastMediaErrorCode === 2) {
         showError(
           'Host Timed Out / Too Slow',
-          'This video host timed out while buffering or seeking metadata (common on large non-faststart MP4s on ImgBasket). Try Pixeldrain or re-mux with faststart.'
+          'This video host timed out while buffering or seeking metadata (common on large non-faststart MP4s on ImgBasket). Try again or re-mux with faststart.'
         );
       } else if (lastMediaErrorCode === 4) {
         showError(
           'Format or Host Seek Error',
-          'Could not load stream: either the host timed out seeking MP4 metadata (moov atom) or your browser cannot decode the codec (e.g. HEVC/H.265). Try Pixeldrain or H.264/AAC MP4.'
+          'Could not load stream: either the host timed out seeking MP4 metadata (moov atom) or your browser cannot decode the codec (e.g. HEVC/H.265). Try H.264/AAC MP4.'
         );
       } else {
         showError('Playback Interrupted', 'Unable to decode video stream right now. Tap Try Again or check @teravidsplayer.');
@@ -2270,6 +2276,14 @@ document.addEventListener('DOMContentLoaded', () => {
     const deduped = dedupeCandidates(candidates);
     lastMediaErrorCode = 0;
     lastStallTimeout = false;
+    hasPixeldrainCandidate = deduped.some((c) => {
+      try {
+        const h = new URL(c?.raw || c?.url || '').hostname.toLowerCase();
+        return hostMatchesList(h, ['pixeldrain.com', 'pixeldrain.net', 'pixeldrain.biz', 'pixeldrain.dev', 'pixeldrain.nl', 'pixeldrain.tech']);
+      } catch (e) {
+        return false;
+      }
+    });
 
     if (deduped.length === 0) {
       showError('Missing Stream URL', 'No valid stream URL was available. Tap Try Again to refresh.');
