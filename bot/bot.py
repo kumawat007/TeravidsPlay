@@ -206,7 +206,7 @@ def _referer_for_url(target_url: str) -> str:
         return "https://imgbasket.com/"
     if host == "archive.org" or host.endswith(".archive.org"):
         return "https://archive.org/"
-    if host == "pixeldrain.com" or host.endswith(".pixeldrain.com"):
+    if any(host == d or host.endswith("." + d) for d in ("pixeldrain.com", "pixeldrain.net", "pixeldrain.biz", "pixeldrain.dev", "pixeldrain.nl", "pixeldrain.tech")):
         return ""
     return "https://www.terabox.com/"
 
@@ -266,7 +266,7 @@ def _host_needs_worker_first(target_url: str) -> bool:
         "replit.dev", "replit.app", "repl.co", "iteraplay.in", "iteraplay.com", "qzz.io",
         "1024terabox.com", "1024terabox.co", "1024tera.com", "1024tera.co", "terabox.com",
         "terabox.app", "teraboxapp.com", "teraboxcdn.com", "diskwala.com", "bdydns.com", "baidupcs.com",
-        "catbox.moe", "qu.ax", "uguu.se", "pixeldrain.com", "imgbasket.com", "archive.org",
+        "catbox.moe", "qu.ax", "uguu.se", "pixeldrain.com", "pixeldrain.net", "pixeldrain.biz", "pixeldrain.dev", "pixeldrain.nl", "pixeldrain.tech", "imgbasket.com", "archive.org",
         "r2.dev", "b-cdn.net", "cloudflarestorage.com",
     )
     return any(host == s or host.endswith("." + s) for s in proxy_first_suffixes)
@@ -485,7 +485,7 @@ def encode_compact_start_token(
                 tok = f"ib_{_b64url_encode(fname)}"
                 if len(tok) <= 64:
                     return tok
-            if u.hostname in ("pixeldrain.com", "www.pixeldrain.com") and fname:
+            if any(u.hostname in (d, f"www.{d}") for d in ("pixeldrain.com", "pixeldrain.net", "pixeldrain.biz", "pixeldrain.dev", "pixeldrain.nl", "pixeldrain.tech")) and fname:
                 m_pd_file = re.fullmatch(r"(?:u|api/file)/([A-Za-z0-9_-]{4,32})(?:\.[a-z0-9]{2,5})?", fname, re.I)
                 if m_pd_file:
                     tok = f"p_{m_pd_file.group(1)}"
@@ -934,9 +934,17 @@ def handle_channel_post(message: types.Message):
     """Catches all supported links posted in the channel and replaces them with rich TeravidsPlay stream cards."""
     logger.info(f"Incoming channel post in chat ID {message.chat.id}")
     all_resolved_urls = extract_urls_from_message(message)
+    pixeldrain_domains = (
+        "pixeldrain.com", "www.pixeldrain.com",
+        "pixeldrain.net", "www.pixeldrain.net",
+        "pixeldrain.biz", "www.pixeldrain.biz",
+        "pixeldrain.dev", "www.pixeldrain.dev",
+        "pixeldrain.nl", "www.pixeldrain.nl",
+        "pixeldrain.tech", "www.pixeldrain.tech",
+    )
     pixeldrain_urls = {
         u for u in all_resolved_urls
-        if (urllib.parse.urlparse(u).hostname or "").lower() in ("pixeldrain.com", "www.pixeldrain.com")
+        if (urllib.parse.urlparse(u).hostname or "").lower() in pixeldrain_domains
     }
     direct_urls = [u for u in extract_direct_video_urls_from_message(message) if u not in pixeldrain_urls]
     urls = [u for u in all_resolved_urls if u not in direct_urls]
@@ -1215,9 +1223,17 @@ def handle_private_post(message: types.Message):
         return
 
     all_resolved_urls = extract_urls_from_message(message)
+    pixeldrain_domains = (
+        "pixeldrain.com", "www.pixeldrain.com",
+        "pixeldrain.net", "www.pixeldrain.net",
+        "pixeldrain.biz", "www.pixeldrain.biz",
+        "pixeldrain.dev", "www.pixeldrain.dev",
+        "pixeldrain.nl", "www.pixeldrain.nl",
+        "pixeldrain.tech", "www.pixeldrain.tech",
+    )
     pixeldrain_urls = {
         u for u in all_resolved_urls
-        if (urllib.parse.urlparse(u).hostname or "").lower() in ("pixeldrain.com", "www.pixeldrain.com")
+        if (urllib.parse.urlparse(u).hostname or "").lower() in pixeldrain_domains
     }
     direct_urls = [u for u in extract_direct_video_urls_from_message(message) if u not in pixeldrain_urls]
     urls = [u for u in all_resolved_urls if u not in direct_urls]

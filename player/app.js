@@ -71,6 +71,11 @@ document.addEventListener('DOMContentLoaded', () => {
     'qu.ax',
     'uguu.se',
     'pixeldrain.com',
+    'pixeldrain.net',
+    'pixeldrain.biz',
+    'pixeldrain.dev',
+    'pixeldrain.nl',
+    'pixeldrain.tech',
     'imgbasket.com',
     'archive.org',
   ];
@@ -339,7 +344,7 @@ document.addEventListener('DOMContentLoaded', () => {
           const mCb = u.pathname.match(/^\/c\/([a-zA-Z0-9]{4,16})\/?$/);
           if (mCb) return `cb_${mCb[1]}`;
         }
-        if (hostMatchesList(host, ['pixeldrain.com'])) {
+        if (hostMatchesList(host, ['pixeldrain.com', 'pixeldrain.net', 'pixeldrain.biz', 'pixeldrain.dev', 'pixeldrain.nl', 'pixeldrain.tech'])) {
           const mPdFile = u.pathname.match(/^\/(?:u|api\/file)\/([a-zA-Z0-9_-]{4,32})(?:\.[a-z0-9]{2,5})?\/?$/i);
           if (mPdFile) return `pd_${mPdFile[1]}`;
           const mPdList = u.pathname.match(/^\/(?:l|api\/list)\/([a-zA-Z0-9_-]{4,32})\/?$/i);
@@ -491,7 +496,7 @@ document.addEventListener('DOMContentLoaded', () => {
           const ibTok = `ib_${toBase64Url(fname)}`;
           if (ibTok.length <= 64) return ibTok;
         }
-        if ((u.hostname === 'pixeldrain.com' || u.hostname === 'www.pixeldrain.com') && fname) {
+        if (hostMatchesList(u.hostname, ['pixeldrain.com', 'pixeldrain.net', 'pixeldrain.biz', 'pixeldrain.dev', 'pixeldrain.nl', 'pixeldrain.tech']) && fname) {
           const mPdFile = fname.match(/^(?:u|api\/file)\/([a-zA-Z0-9_-]{4,32})(?:\.[a-z0-9]{2,5})?$/i);
           if (mPdFile) {
             const pTok = `p_${mPdFile[1]}`;
@@ -674,13 +679,27 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function setVideoPoster(rawThumbUrl, backupThumbUrl = '') {
     const queue = [];
+    const pushThumbCand = (u) => {
+      if (u && !queue.includes(u)) queue.push(u);
+    };
     [rawThumbUrl, backupThumbUrl].forEach((raw) => {
       if (!isSafeHttpUrl(raw)) return;
-      const first = shouldProxyUrl(raw) ? toProxyUrl(raw) : raw;
-      const second = first === raw ? toProxyUrl(raw) : raw;
-      [first, second].forEach((u) => {
-        if (u && !queue.includes(u)) queue.push(u);
-      });
+      let normalized = raw;
+      try {
+        const tu = new URL(raw);
+        if (hostMatchesList(tu.hostname, ['pixeldrain.com', 'pixeldrain.net', 'pixeldrain.biz', 'pixeldrain.dev', 'pixeldrain.nl', 'pixeldrain.tech'])) {
+          const cleanPath = tu.pathname.replace(/\/+$/, '');
+          if (cleanPath.endsWith('/thumbnail')) {
+            normalized = `${tu.origin}${cleanPath}`;
+            pushThumbCand(`https://pixeldrain.net${cleanPath}`);
+            pushThumbCand(`https://pixeldrain.biz${cleanPath}`);
+          }
+        }
+      } catch (e) {}
+      const first = shouldProxyUrl(normalized) ? toProxyUrl(normalized) : normalized;
+      const second = first === normalized ? toProxyUrl(normalized) : normalized;
+      pushThumbCand(first);
+      pushThumbCand(second);
     });
 
     if (queue.length === 0) {
@@ -2097,6 +2116,11 @@ document.addEventListener('DOMContentLoaded', () => {
     'qu.ax',
     'uguu.se',
     'pixeldrain.com',
+    'pixeldrain.net',
+    'pixeldrain.biz',
+    'pixeldrain.dev',
+    'pixeldrain.nl',
+    'pixeldrain.tech',
     'imgbasket.com',
     'archive.org',
     'r2.dev',
@@ -2130,6 +2154,27 @@ document.addEventListener('DOMContentLoaded', () => {
       } else {
         list.push({ url: proxied, isHls, isCors: true, raw: rawUrl });
       }
+      return list;
+    }
+
+    // Pixeldrain: prioritize India-accessible direct mirrors (.net/.biz/.dev/.nl) before .com & Worker fallback
+    const pdFileIdMatch = (() => {
+      try {
+        const u = new URL(rawUrl);
+        if (hostMatchesList(u.hostname, ['pixeldrain.com', 'pixeldrain.net', 'pixeldrain.biz', 'pixeldrain.dev', 'pixeldrain.nl', 'pixeldrain.tech'])) {
+          const m = u.pathname.match(/^\/api\/file\/([a-zA-Z0-9_-]{4,32})(?:\.[a-z0-9]{2,5})?\/?$/i);
+          return m ? m[1] : '';
+        }
+      } catch (e) {}
+      return '';
+    })();
+    if (pdFileIdMatch && !mediaSourceAttached) {
+      const fidSafe = encodeURIComponent(pdFileIdMatch);
+      for (const pdMirror of ['pixeldrain.net', 'pixeldrain.biz', 'pixeldrain.dev', 'pixeldrain.nl', 'pixeldrain.com']) {
+        const mUrl = `https://${pdMirror}/api/file/${fidSafe}`;
+        list.push({ url: mUrl, isHls: false, isCors: false, raw: rawUrl });
+      }
+      list.push({ url: proxied, isHls: false, isCors: true, raw: rawUrl });
       return list;
     }
 
@@ -2348,7 +2393,7 @@ document.addEventListener('DOMContentLoaded', () => {
         });
       }
       if (desiredAutoPlay && isChannelUnlocked) {
-        const initTimeoutMs = candidateIdx + 1 < playbackQueue.length ? 11000 : 22000;
+        const initTimeoutMs = candidateIdx + 1 < playbackQueue.length ? 26000 : 35000;
         scheduleStallFallback(initTimeoutMs, true);
         videoElement.play().catch((err) => {
           updatePlayIcons();

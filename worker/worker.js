@@ -79,6 +79,11 @@ const ALLOWED_TERABOX_HOSTS = [
   "qu.ax",
   "uguu.se",
   "pixeldrain.com",
+  "pixeldrain.net",
+  "pixeldrain.biz",
+  "pixeldrain.dev",
+  "pixeldrain.nl",
+  "pixeldrain.tech",
   "imgbasket.com",
   "archive.org",
   "r2.dev",
@@ -388,7 +393,7 @@ function getContextualHeaders(targetUrl, env = {}) {
     } else if (hostMatchesList(host, ["imgbasket.com"])) {
       referer = "https://imgbasket.com/";
       origin = "https://imgbasket.com";
-    } else if (hostMatchesList(host, ["pixeldrain.com"])) {
+    } else if (hostMatchesList(host, ["pixeldrain.com", "pixeldrain.net", "pixeldrain.biz", "pixeldrain.dev", "pixeldrain.nl", "pixeldrain.tech"])) {
       // Omit cross-origin Referer/Origin for Pixeldrain API; attach optional Basic Auth if configured
       referer = "";
       origin = "";
@@ -995,14 +1000,23 @@ async function resolveCatboxAlbum(albumUrl, ctx = null, bypassCache = false) {
   }
 }
 
+const PIXELDRAIN_HOST_LIST = [
+  "pixeldrain.com",
+  "pixeldrain.net",
+  "pixeldrain.biz",
+  "pixeldrain.dev",
+  "pixeldrain.nl",
+  "pixeldrain.tech",
+];
+
 function parsePixeldrainTarget(urlString) {
   if (!urlString) return null;
   try {
     const u = new URL(urlString);
-    if (!hostMatchesList(u.hostname, ["pixeldrain.com"])) return null;
-    const fileMatch = u.pathname.match(/^\/(?:u|api\/file)\/([a-zA-Z0-9_-]{4,24})\/?$/);
+    if (!hostMatchesList(u.hostname, PIXELDRAIN_HOST_LIST)) return null;
+    const fileMatch = u.pathname.match(/^\/(?:u|api\/file)\/([a-zA-Z0-9_-]{4,24})(?:\.[a-z0-9]{2,5})?\/?$/i);
     if (fileMatch) return { kind: "file", id: fileMatch[1] };
-    const listMatch = u.pathname.match(/^\/(?:l|api\/list)\/([a-zA-Z0-9_-]{4,24})\/?$/);
+    const listMatch = u.pathname.match(/^\/(?:l|api\/list)\/([a-zA-Z0-9_-]{4,24})\/?$/i);
     if (listMatch) return { kind: "list", id: listMatch[1] };
     return null;
   } catch (e) {
@@ -1043,8 +1057,8 @@ async function resolvePixeldrainLink(pixeldrainUrl, env = {}, ctx = null, bypass
     headers["Authorization"] = `Basic ${btoa(":" + pdKey)}`;
   }
 
-  const buildThumbUrl = (fileId, hasThumb) =>
-    hasThumb ? `https://pixeldrain.com/api/file/${encodeURIComponent(fileId)}/thumbnail?width=640&height=360` : "";
+  const buildThumbUrl = (fileId, hasThumb, mirror = "pixeldrain.net") =>
+    hasThumb ? `https://${mirror}/api/file/${encodeURIComponent(fileId)}/thumbnail` : "";
 
   try {
     if (target.kind === "list") {
@@ -1082,8 +1096,9 @@ async function resolvePixeldrainLink(pixeldrainUrl, env = {}, ctx = null, bypass
         title: f.name || `Pixeldrain Video ${idx + 1}`,
         size: Number(f.size || 0),
         quality: "HD",
-        thumbnailUrl: buildThumbUrl(f.id, Boolean(f.thumbnail_href)),
-        stream_url: `https://pixeldrain.com/api/file/${encodeURIComponent(f.id)}`,
+        thumbnailUrl: buildThumbUrl(f.id, Boolean(f.thumbnail_href), "pixeldrain.net"),
+        fallbackThumbnailUrl: buildThumbUrl(f.id, Boolean(f.thumbnail_href), "pixeldrain.com"),
+        stream_url: `https://pixeldrain.net/api/file/${encodeURIComponent(f.id)}`,
         hls_url: "",
         source: "pixeldrain-list",
       }));
@@ -1131,7 +1146,8 @@ async function resolvePixeldrainLink(pixeldrainUrl, env = {}, ctx = null, bypass
       };
     }
 
-    const thumbUrl = buildThumbUrl(target.id, Boolean(data.thumbnail_href));
+    const thumbUrl = buildThumbUrl(target.id, Boolean(data.thumbnail_href), "pixeldrain.net");
+    const fallbackThumbUrl = buildThumbUrl(target.id, Boolean(data.thumbnail_href), "pixeldrain.com");
     const availability = String(data.availability || "").toLowerCase();
     if (availability) {
       const needsKey = !pdKey && (availability.includes("captcha") || availability.includes("rate_limited") || availability.includes("hotlink"));
@@ -1149,6 +1165,7 @@ async function resolvePixeldrainLink(pixeldrainUrl, env = {}, ctx = null, bypass
           title: fname || `Pixeldrain Video ${target.id}`,
           size: Number(data.size || 0),
           thumbnailUrl: thumbUrl,
+          fallbackThumbnailUrl: fallbackThumbUrl,
         },
       };
     }
@@ -1165,7 +1182,8 @@ async function resolvePixeldrainLink(pixeldrainUrl, env = {}, ctx = null, bypass
           size: Number(data.size || 0),
           quality: "HD",
           thumbnailUrl: thumbUrl,
-          stream_url: `https://pixeldrain.com/api/file/${encodeURIComponent(target.id)}`,
+          fallbackThumbnailUrl: fallbackThumbUrl,
+          stream_url: `https://pixeldrain.net/api/file/${encodeURIComponent(target.id)}`,
           hls_url: "",
           source: "pixeldrain",
         },
@@ -1861,7 +1879,7 @@ function encodeCompactStartToken({ surl = "", dirPath = "", idx = 0, streamUrl =
         const ibTok = `ib_${toBase64Url(fname)}`;
         if (ibTok.length <= 64) return ibTok;
       }
-      if ((u.hostname === "pixeldrain.com" || u.hostname === "www.pixeldrain.com") && fname) {
+      if (hostMatchesList(u.hostname, PIXELDRAIN_HOST_LIST) && fname) {
         const mPdFile = fname.match(/^(?:u|api\/file)\/([a-zA-Z0-9_-]{4,32})(?:\.[a-z0-9]{2,5})?$/i);
         if (mPdFile) {
           const pTok = `p_${mPdFile[1]}`;

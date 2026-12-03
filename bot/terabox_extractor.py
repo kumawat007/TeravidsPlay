@@ -92,6 +92,11 @@ ALLOWED_TERABOX_HOSTS = {
     "qu.ax",
     "uguu.se",
     "pixeldrain.com",
+    "pixeldrain.net",
+    "pixeldrain.biz",
+    "pixeldrain.dev",
+    "pixeldrain.nl",
+    "pixeldrain.tech",
     "imgbasket.com",
     "archive.org",
     "r2.dev",
@@ -230,18 +235,28 @@ def is_catbox_album_url(url_str: str) -> bool:
     return bool(parse_catbox_album_id(url_str))
 
 
+PIXELDRAIN_HOSTS = {
+    "pixeldrain.com",
+    "pixeldrain.net",
+    "pixeldrain.biz",
+    "pixeldrain.dev",
+    "pixeldrain.nl",
+    "pixeldrain.tech",
+}
+
+
 def parse_pixeldrain_target(url_str: str) -> Optional[Tuple[str, str]]:
     if not url_str:
         return None
     try:
         parsed = urllib.parse.urlparse(url_str.strip())
         host = (parsed.hostname or "").lower()
-        if not _host_matches(host, {"pixeldrain.com"}):
+        if not _host_matches(host, PIXELDRAIN_HOSTS):
             return None
-        m_file = re.match(r"^/(?:u|api/file)/([A-Za-z0-9_-]{4,24})/?$", parsed.path or "")
+        m_file = re.match(r"^/(?:u|api/file)/([A-Za-z0-9_-]{4,24})(?:\.[a-z0-9]{2,5})?/?$", parsed.path or "", re.I)
         if m_file:
             return ("file", m_file.group(1))
-        m_list = re.match(r"^/(?:l|api/list)/([A-Za-z0-9_-]{4,24})/?$", parsed.path or "")
+        m_list = re.match(r"^/(?:l|api/list)/([A-Za-z0-9_-]{4,24})/?$", parsed.path or "", re.I)
         if m_list:
             return ("list", m_list.group(1))
         return None
@@ -804,20 +819,32 @@ class TeraBoxExtractor:
             tok = base64.b64encode(f":{self.pixeldrain_api_key}".encode("utf-8")).decode("ascii")
             hdrs["Authorization"] = f"Basic {tok}"
 
-        def _thumb(fid: str, has_thumb: bool) -> str:
-            return f"https://pixeldrain.com/api/file/{urllib.parse.quote(fid, safe='')}/thumbnail?width=640&height=360" if has_thumb else ""
+        def _thumb(fid: str, has_thumb: bool, mirror: str = "pixeldrain.net") -> str:
+            return f"https://{mirror}/api/file/{urllib.parse.quote(fid, safe='')}/thumbnail" if has_thumb else ""
+
+        def _fetch_pd_json(path_suffix: str):
+            last_exc = None
+            for pd_host in ("pixeldrain.net", "pixeldrain.com"):
+                try:
+                    with self._safe_get_stream(f"https://{pd_host}{path_suffix}", headers=hdrs, timeout=8) as r:
+                        body_json = r.json() if getattr(r, "text", None) is not None else {}
+                        return r.status_code, body_json
+                except Exception as exc:
+                    last_exc = exc
+            if last_exc:
+                raise last_exc
+            raise RuntimeError("Pixeldrain request failed")
 
         try:
             if kind == "list":
-                with self._safe_get_stream(f"https://pixeldrain.com/api/list/{urllib.parse.quote(pid, safe='')}", headers=hdrs, timeout=8) as r:
-                    if r.status_code != 200:
-                        return {
-                            "success": False,
-                            "platform": "pixeldrain",
-                            "surl": surl_tok,
-                            "message": "Pixeldrain album not found or expired." if r.status_code == 404 else f"Pixeldrain returned HTTP {r.status_code}.",
-                        }
-                    data = r.json()
+                status_code, data = _fetch_pd_json(f"/api/list/{urllib.parse.quote(pid, safe='')}")
+                if status_code != 200:
+                    return {
+                        "success": False,
+                        "platform": "pixeldrain",
+                        "surl": surl_tok,
+                        "message": "Pixeldrain album not found or expired." if status_code == 404 else f"Pixeldrain returned HTTP {status_code}.",
+                    }
                 raw_files = data.get("files") if isinstance(data, dict) else []
                 videos: List[Dict[str, Any]] = []
                 for idx, f in enumerate(raw_files or []):
@@ -829,15 +856,16 @@ class TeraBoxExtractor:
                     if not (mime.startswith("video/") or fname.lower().endswith(VIDEO_EXTENSIONS)):
                         continue
                     sz = _safe_int(f.get("size"))
-                    stream_u = f"https://pixeldrain.com/api/file/{urllib.parse.quote(fid, safe='')}"
+                    has_th = bool(f.get("thumbnail_href"))
+                    stream_u = f"https://pixeldrain.net/api/file/{urllib.parse.quote(fid, safe='')}"
                     videos.append({
                         "success": True,
                         "file_id": fid,
                         "title": fname,
                         "size_bytes": sz,
                         "size_formatted": format_bytes(sz) if sz > 0 else "HD Stream",
-                        "thumbnail": _thumb(fid, bool(f.get("thumbnail_href"))),
-                        "fallback_thumbnail": "",
+                        "thumbnail": _thumb(fid, has_th, "pixeldrain.net"),
+                        "fallback_thumbnail": _thumb(fid, has_th, "pixeldrain.com"),
                         "stream_url": stream_u,
                         "hls_url": None,
                         "download_url": stream_u,
@@ -861,9 +889,7 @@ class TeraBoxExtractor:
                     "videos": videos,
                 }
 
-            with self._safe_get_stream(f"https://pixeldrain.com/api/file/{urllib.parse.quote(pid, safe='')}/info", headers=hdrs, timeout=8) as r:
-                data = r.json() if getattr(r, "text", None) is not None else {}
-                status_code = r.status_code
+            status_code, data = _fetch_pd_json(f"/api/file/{urllib.parse.quote(pid, safe='')}/info")
             if status_code != 200 or not isinstance(data, dict) or data.get("success") is False:
                 return {
                     "success": False,
@@ -885,7 +911,9 @@ class TeraBoxExtractor:
                 }
 
             sz = _safe_int(data.get("size"))
-            thumb_u = _thumb(pid, bool(data.get("thumbnail_href")))
+            has_th = bool(data.get("thumbnail_href"))
+            thumb_u = _thumb(pid, has_th, "pixeldrain.net")
+            fallback_thumb_u = _thumb(pid, has_th, "pixeldrain.com")
             avail = str(data.get("availability") or "").lower()
             if avail:
                 needs_key = (not self.pixeldrain_api_key) and any(k in avail for k in ("captcha", "rate_limited", "hotlink"))
@@ -898,13 +926,14 @@ class TeraBoxExtractor:
                     "size_bytes": sz,
                     "size_formatted": format_bytes(sz) if sz > 0 else "Unknown Size",
                     "thumbnail": thumb_u,
+                    "fallback_thumbnail": fallback_thumb_u,
                     "message": data.get("availability_message") or (
                         "Pixeldrain free hotlink/rate limit reached. Configure PIXELDRAIN_API_KEY or open on pixeldrain.com."
                         if needs_key else f"Pixeldrain file unavailable ({data.get('availability')})."
                     ),
                 }
 
-            stream_u = f"https://pixeldrain.com/api/file/{urllib.parse.quote(pid, safe='')}"
+            stream_u = f"https://pixeldrain.net/api/file/{urllib.parse.quote(pid, safe='')}"
             item = {
                 "success": True,
                 "file_id": pid,
@@ -912,7 +941,7 @@ class TeraBoxExtractor:
                 "size_bytes": sz,
                 "size_formatted": format_bytes(sz) if sz > 0 else "HD Stream",
                 "thumbnail": thumb_u,
-                "fallback_thumbnail": "",
+                "fallback_thumbnail": fallback_thumb_u,
                 "stream_url": stream_u,
                 "hls_url": None,
                 "download_url": stream_u,
