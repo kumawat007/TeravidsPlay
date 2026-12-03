@@ -1862,7 +1862,7 @@ function encodeCompactStartToken({ surl = "", dirPath = "", idx = 0, streamUrl =
         if (ibTok.length <= 64) return ibTok;
       }
       if ((u.hostname === "pixeldrain.com" || u.hostname === "www.pixeldrain.com") && fname) {
-        const mPdFile = fname.match(/^(?:u|api\/file)\/([a-zA-Z0-9_-]{4,32})$/);
+        const mPdFile = fname.match(/^(?:u|api\/file)\/([a-zA-Z0-9_-]{4,32})(?:\.[a-z0-9]{2,5})?$/i);
         if (mPdFile) {
           const pTok = `p_${mPdFile[1]}`;
           if (pTok.length <= 64) return pTok;

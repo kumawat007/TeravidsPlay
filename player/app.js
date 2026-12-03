@@ -340,9 +340,9 @@ document.addEventListener('DOMContentLoaded', () => {
           if (mCb) return `cb_${mCb[1]}`;
         }
         if (hostMatchesList(host, ['pixeldrain.com'])) {
-          const mPdFile = u.pathname.match(/^\/(?:u|api\/file)\/([a-zA-Z0-9_-]{4,24})\/?$/);
+          const mPdFile = u.pathname.match(/^\/(?:u|api\/file)\/([a-zA-Z0-9_-]{4,32})(?:\.[a-z0-9]{2,5})?\/?$/i);
           if (mPdFile) return `pd_${mPdFile[1]}`;
-          const mPdList = u.pathname.match(/^\/(?:l|api\/list)\/([a-zA-Z0-9_-]{4,24})\/?$/);
+          const mPdList = u.pathname.match(/^\/(?:l|api\/list)\/([a-zA-Z0-9_-]{4,32})\/?$/i);
           if (mPdList) return `pl_${mPdList[1]}`;
         }
         if (hostMatchesList(host, ['imgbasket.com', 'qu.ax', 'uguu.se'])) {
@@ -492,7 +492,7 @@ document.addEventListener('DOMContentLoaded', () => {
           if (ibTok.length <= 64) return ibTok;
         }
         if ((u.hostname === 'pixeldrain.com' || u.hostname === 'www.pixeldrain.com') && fname) {
-          const mPdFile = fname.match(/^(?:u|api\/file)\/([a-zA-Z0-9_-]{4,32})$/);
+          const mPdFile = fname.match(/^(?:u|api\/file)\/([a-zA-Z0-9_-]{4,32})(?:\.[a-z0-9]{2,5})?$/i);
           if (mPdFile) {
             const pTok = `p_${mPdFile[1]}`;
             if (pTok.length <= 64) return pTok;
@@ -606,7 +606,8 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function capturePosterFrameFromCandidates(candidates) {
-    if (hasRenderedVideoFrame || hasActivePosterImage || !Array.isArray(candidates) || (isChannelUnlocked && candidateIdx >= 0)) return;
+    if (hasRenderedVideoFrame || hasActivePosterImage || !Array.isArray(candidates)) return;
+    if (isChannelUnlocked && candidateIdx >= 0 && !videoElement.paused) return;
     const capCand = candidates.find((c) => c && c.url && c.isCors && !c.isHls);
     if (!capCand) return;
 
@@ -684,7 +685,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (queue.length === 0) {
       hasActivePosterImage = false;
+      videoElement.poster = '';
       if (videoPosterOverlay) videoPosterOverlay.style.display = 'none';
+      const fallbackPool = playbackQueue.length > 0 ? playbackQueue : pendingCandidateQueue;
+      if (fallbackPool.length > 0) {
+        capturePosterFrameFromCandidates(fallbackPool);
+      }
       return;
     }
 
@@ -1490,6 +1496,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // Web Audio API createMediaElementSource outputs silence if a cross-origin video has no CORS!
     const currentSrc = videoElement.currentSrc || videoElement.src || '';
     if (!videoElement.crossOrigin && currentSrc && !currentSrc.startsWith(WORKER_BASE) && !currentSrc.startsWith('blob:')) {
+      if (!shouldProxyUrl(currentSrc)) {
+        return false;
+      }
       const resumeAt = videoElement.currentTime || 0;
       const wasPlaying = !videoElement.paused;
       const proxied = toProxyUrl(currentSrc);
@@ -1502,6 +1511,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (wasPlaying) videoElement.play().catch(() => {});
       });
     }
+    return true;
   }
 
   function initAudioBooster() {
@@ -1509,7 +1519,7 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
       if (!AudioContextCtor) return false;
-      ensureCorsForBoost();
+      if (!ensureCorsForBoost()) return false;
       if (!videoElement.crossOrigin && !(videoElement.currentSrc || '').startsWith('blob:')) {
         // Defer AudioContext hook if CORS cannot be enabled safely
         return false;
@@ -1531,10 +1541,13 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function setBoostLevel(level) {
-    audioBoostLevel = level;
-    if (level > 1.0) {
-      initAudioBooster();
+    if (level > 1.0 && !initAudioBooster()) {
+      audioBoostLevel = 1.0;
+      boostIndex = 0;
+      showToast('🔊 Audio boost works on supported cloud streams');
+      return;
     }
+    audioBoostLevel = level;
     if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
     if (gainNode) gainNode.gain.value = audioBoostLevel;
     const label = `${Math.round(audioBoostLevel * 100)}%`;
@@ -2083,6 +2096,7 @@ document.addEventListener('DOMContentLoaded', () => {
     'litterbox.catbox.moe',
     'qu.ax',
     'uguu.se',
+    'pixeldrain.com',
     'imgbasket.com',
     'archive.org',
     'r2.dev',
@@ -2156,7 +2170,7 @@ document.addEventListener('DOMContentLoaded', () => {
     clearStallWatchdog();
     const watchGen = activeLoadGen;
     stallWatchdogTimer = setTimeout(() => {
-      if (watchGen !== activeLoadGen) return;
+      if (watchGen !== activeLoadGen || videoElement.paused) return;
       if (requireNoMetadata) {
         if (videoElement.readyState === 0 && !videoElement.error) {
           lastStallTimeout = true;
@@ -2169,7 +2183,6 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
       }
       if (
-        !videoElement.paused &&
         videoElement.readyState < 3 &&
         candidateIdx + 1 < playbackQueue.length
       ) {
@@ -2219,6 +2232,9 @@ document.addEventListener('DOMContentLoaded', () => {
       pendingAutoPlay = true;
       loader.classList.add('hidden');
       refreshGateDeepLink();
+      if (!hasActivePosterImage && !hasRenderedVideoFrame) {
+        capturePosterFrameFromCandidates(pendingCandidateQueue);
+      }
       return;
     }
 
@@ -2332,13 +2348,17 @@ document.addEventListener('DOMContentLoaded', () => {
         });
       }
       if (desiredAutoPlay && isChannelUnlocked) {
-        videoElement.play().catch(() => {
-          updatePlayIcons();
-        });
-      }
-      if (isChannelUnlocked) {
         const initTimeoutMs = candidateIdx + 1 < playbackQueue.length ? 11000 : 22000;
         scheduleStallFallback(initTimeoutMs, true);
+        videoElement.play().catch((err) => {
+          updatePlayIcons();
+          if (videoElement.paused || err?.name === 'NotAllowedError') {
+            clearStallWatchdog();
+            loader.classList.add('hidden');
+          }
+        });
+      } else {
+        loader.classList.add('hidden');
       }
     }
   }
@@ -2348,7 +2368,7 @@ document.addEventListener('DOMContentLoaded', () => {
     hasActivePosterImage = false;
     stopPosterFrameCapture();
     resetScrubberUi();
-    if (poster) setVideoPoster(poster);
+    setVideoPoster(poster);
     if (!url) {
       showError('Missing Stream URL', 'No valid stream URL was provided.');
       return;
@@ -2356,6 +2376,19 @@ document.addEventListener('DOMContentLoaded', () => {
     syncChannelLink();
     startCandidateQueue(buildCandidatesForSingleUrl(url));
   }
+
+  videoElement.addEventListener('loadeddata', () => {
+    if (videoElement.paused) {
+      loader.classList.add('hidden');
+    }
+  });
+
+  videoElement.addEventListener('play', () => {
+    if (isChannelUnlocked && !hlsInstance && videoElement.readyState === 0 && !stallWatchdogTimer) {
+      const initTimeoutMs = candidateIdx + 1 < playbackQueue.length ? 11000 : 22000;
+      scheduleStallFallback(initTimeoutMs, true);
+    }
+  });
 
   videoElement.addEventListener('canplay', () => {
     clearStallWatchdog();
@@ -2377,14 +2410,14 @@ document.addEventListener('DOMContentLoaded', () => {
     clearStallWatchdog();
     if (isChannelUnlocked && !videoElement.paused && candidateIdx + 1 < playbackQueue.length) {
       scheduleStallFallback(8000, false);
-    } else if (isChannelUnlocked && videoElement.readyState === 0) {
+    } else if (isChannelUnlocked && !videoElement.paused && videoElement.readyState === 0) {
       scheduleStallFallback(20000, true);
     }
   });
 
   videoElement.addEventListener('stalled', () => {
-    if (!isChannelUnlocked || hlsInstance) return;
-    if (!videoElement.paused && videoElement.readyState < 3 && candidateIdx + 1 < playbackQueue.length) {
+    if (!isChannelUnlocked || hlsInstance || videoElement.paused) return;
+    if (videoElement.readyState < 3 && candidateIdx + 1 < playbackQueue.length) {
       if (!stallWatchdogTimer) scheduleStallFallback(9000, false);
     } else if (videoElement.readyState === 0 && !stallWatchdogTimer) {
       scheduleStallFallback(20000, true);
@@ -2608,7 +2641,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const thumb = vid.thumbnailUrl || (clampedIdx === 0 ? cleanThumb : '');
     const backupThumb = vid.fallbackThumbnailUrl || '';
-    if (thumb || backupThumb) setVideoPoster(thumb, backupThumb);
+    setVideoPoster(thumb, backupThumb);
 
     try {
       const nextUrl = new URL(window.location.href);

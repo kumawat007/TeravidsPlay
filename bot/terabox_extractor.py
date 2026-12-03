@@ -996,7 +996,11 @@ class TeraBoxExtractor:
             page_title = html.unescape(title_m.group(1)).strip() if title_m else ""
             page_title = re.sub(r"\s*[·|-]\s*ImgBasket.*$", "", page_title, flags=re.I).strip()
 
-            thumb_m = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', body, re.I)
+            thumb_m = (
+                re.search(r'<meta[^>]+(?:property|name)=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', body, re.I)
+                or re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\']og:image["\']', body, re.I)
+                or re.search(r'<video\b[^>]+poster=["\']([^"\']+)["\']', body, re.I)
+            )
             thumb_u = urllib.parse.urljoin(url_str, html.unescape(thumb_m.group(1))) if thumb_m else ""
             if thumb_u and not is_terabox_url(thumb_u):
                 thumb_u = ""

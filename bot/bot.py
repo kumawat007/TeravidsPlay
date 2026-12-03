@@ -131,6 +131,20 @@ def _build_direct_stream_bundle(direct_url: str, title_hint: str = "") -> Dict[s
     fallback_title = clean_name.replace("_", " ").replace("-", " ").strip() or "Full HD Cloud Stream"
     final_title = title_hint or fallback_title
     is_hls = ".m3u8" in (parsed_u.path or "").lower()
+    size_bytes = 0
+    if not is_hls and parsed_u.scheme == "https" and is_public_ip_host(parsed_u.hostname or ""):
+        try:
+            ref = _referer_for_url(direct_url)
+            hdrs = {"User-Agent": DEFAULT_UA}
+            if ref:
+                hdrs["Referer"] = ref
+            head_r = requests.head(direct_url, headers=hdrs, timeout=4, allow_redirects=False)
+            if head_r.status_code in (200, 206):
+                cl = head_r.headers.get("Content-Length") or ""
+                if cl.isdigit():
+                    size_bytes = int(cl)
+        except Exception:
+            pass
     return {
         "success": True,
         "surl": "",
@@ -138,8 +152,8 @@ def _build_direct_stream_bundle(direct_url: str, title_hint: str = "") -> Dict[s
         "videos": [
             {
                 "title": final_title,
-                "size_bytes": 0,
-                "size_formatted": "Full HD Stream",
+                "size_bytes": size_bytes,
+                "size_formatted": format_bytes(size_bytes) if size_bytes > 0 else "Full HD Stream",
                 "thumbnail": "",
                 "stream_url": direct_url,
                 "hls_url": direct_url if is_hls else None,
@@ -313,6 +327,27 @@ def _get_ffmpeg_exe() -> Optional[str]:
         return None
 
 
+def _prefers_worker_first_media(target_url: str) -> bool:
+    """Uses Worker-first for TeraBox/DiskWala/Iteraplay proxies, and direct-first for public CDNs during FFmpeg frame capture."""
+    try:
+        host = (urllib.parse.urlparse(target_url or "").hostname or "").lower()
+    except Exception:
+        return False
+    if not host:
+        return False
+    worker_first_media_suffixes = (
+        "replit.dev", "replit.app", "repl.co", "iteraplay.in", "iteraplay.com", "qzz.io",
+        "1024terabox.com", "1024terabox.co", "1024tera.com", "1024tera.co", "terabox.com",
+        "terabox.app", "teraboxapp.com", "teraboxcdn.com", "diskwala.com", "bdydns.com", "baidupcs.com",
+        "r2.dev", "b-cdn.net", "cloudflarestorage.com",
+    )
+    return any(host == s or host.endswith("." + s) for s in worker_first_media_suffixes)
+
+
+_FRAME_CACHE: Dict[str, Tuple[float, bytes]] = {}
+_FRAME_CACHE_LOCK = threading.Lock()
+
+
 def extract_video_frame_bytes(stream_url: str, hls_url: str = "") -> Optional[io.BytesIO]:
     """
     Extracts a real JPEG preview frame directly from the video stream via HTTP Range seeking.
@@ -321,6 +356,14 @@ def extract_video_frame_bytes(stream_url: str, hls_url: str = "") -> Optional[io
     media_url = stream_url or hls_url
     if not media_url or not media_url.startswith("http"):
         return None
+    now_ts = time.time()
+    with _FRAME_CACHE_LOCK:
+        cached = _FRAME_CACHE.get(media_url)
+        if cached and (now_ts - cached[0]) < 120:
+            bio_cached = io.BytesIO(cached[1])
+            bio_cached.name = "preview.jpg"
+            return bio_cached
+
     parsed_media = urllib.parse.urlparse(media_url)
     media_host = (parsed_media.hostname or "").lower()
     if parsed_media.scheme not in ("http", "https") or not media_host or not is_public_ip_host(media_host):
@@ -329,20 +372,26 @@ def extract_video_frame_bytes(stream_url: str, hls_url: str = "") -> Optional[io
     if not ffmpeg_exe:
         return None
 
-    use_proxy = bool(extractor.worker_url) and _host_needs_worker_first(media_url) and not media_url.startswith(extractor.worker_url)
-    target_urls = []
-    if use_proxy:
-        target_urls.append(f"{extractor.worker_url}/?url={urllib.parse.quote(media_url, safe='')}")
-    target_urls.append(media_url)
+    has_worker = bool(extractor.worker_url) and not media_url.startswith(extractor.worker_url)
+    proxied_url = f"{extractor.worker_url}/?url={urllib.parse.quote(media_url, safe='')}" if has_worker else ""
+    if has_worker and _prefers_worker_first_media(media_url):
+        target_urls = [proxied_url, media_url]
+    elif has_worker and _host_needs_worker_first(media_url):
+        target_urls = [media_url, proxied_url]
+    else:
+        target_urls = [media_url]
 
+    last_err = ""
     for cand_url in target_urls:
-        ref = _referer_for_url(cand_url)
-        for seek_sec in ("3", "0"):
+        is_worker_cand = bool(extractor.worker_url) and cand_url.startswith(extractor.worker_url)
+        ref = "" if is_worker_cand else _referer_for_url(cand_url)
+        for seek_sec in ("1", "0"):
             try:
                 cmd = [
                     ffmpeg_exe,
                     "-hide_banner",
                     "-loglevel", "error",
+                    "-rw_timeout", "12000000",
                     "-user_agent", DEFAULT_UA,
                 ]
                 if ref:
@@ -357,13 +406,25 @@ def extract_video_frame_bytes(stream_url: str, hls_url: str = "") -> Optional[io
                     "-q:v", "3",
                     "pipe:1",
                 ])
-                proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=12)
+                proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
                 if proc.returncode == 0 and proc.stdout and len(proc.stdout) > 500:
                     bio = _normalize_photo_bytes(proc.stdout, "image/jpeg")
                     if bio:
+                        frame_bytes = bio.getvalue()
+                        with _FRAME_CACHE_LOCK:
+                            if len(_FRAME_CACHE) >= 16:
+                                _FRAME_CACHE.clear()
+                            _FRAME_CACHE[media_url] = (time.time(), frame_bytes)
+                        bio.seek(0)
                         return bio
+                elif proc.stderr:
+                    last_err = proc.stderr.decode("utf-8", errors="replace").strip()[:160]
+            except subprocess.TimeoutExpired:
+                last_err = f"timeout after 20s (seek={seek_sec}s)"
             except Exception as e:
-                logger.debug(f"FFmpeg frame capture notice ({seek_sec}s): {e}")
+                last_err = f"{type(e).__name__}: {str(e)[:120]}"
+    if last_err:
+        logger.warning(f"Thumbnail frame extraction unavailable for {media_host}: {last_err}")
     return None
 
 
@@ -425,7 +486,7 @@ def encode_compact_start_token(
                 if len(tok) <= 64:
                     return tok
             if u.hostname in ("pixeldrain.com", "www.pixeldrain.com") and fname:
-                m_pd_file = re.fullmatch(r"(?:u|api/file)/([A-Za-z0-9_-]{4,32})", fname)
+                m_pd_file = re.fullmatch(r"(?:u|api/file)/([A-Za-z0-9_-]{4,32})(?:\.[a-z0-9]{2,5})?", fname, re.I)
                 if m_pd_file:
                     tok = f"p_{m_pd_file.group(1)}"
                     if len(tok) <= 64:
@@ -872,8 +933,13 @@ def publish_resolved_bundle(chat_id, data: Dict[str, Any], title_hint: str = "")
 def handle_channel_post(message: types.Message):
     """Catches all supported links posted in the channel and replaces them with rich TeravidsPlay stream cards."""
     logger.info(f"Incoming channel post in chat ID {message.chat.id}")
-    direct_urls = extract_direct_video_urls_from_message(message)
-    urls = [u for u in extract_urls_from_message(message) if u not in direct_urls]
+    all_resolved_urls = extract_urls_from_message(message)
+    pixeldrain_urls = {
+        u for u in all_resolved_urls
+        if (urllib.parse.urlparse(u).hostname or "").lower() in ("pixeldrain.com", "www.pixeldrain.com")
+    }
+    direct_urls = [u for u in extract_direct_video_urls_from_message(message) if u not in pixeldrain_urls]
+    urls = [u for u in all_resolved_urls if u not in direct_urls]
     if not urls and not direct_urls:
         return
 
@@ -1148,8 +1214,13 @@ def handle_private_post(message: types.Message):
         )
         return
 
-    direct_urls = extract_direct_video_urls_from_message(message)
-    urls = [u for u in extract_urls_from_message(message) if u not in direct_urls]
+    all_resolved_urls = extract_urls_from_message(message)
+    pixeldrain_urls = {
+        u for u in all_resolved_urls
+        if (urllib.parse.urlparse(u).hostname or "").lower() in ("pixeldrain.com", "www.pixeldrain.com")
+    }
+    direct_urls = [u for u in extract_direct_video_urls_from_message(message) if u not in pixeldrain_urls]
+    urls = [u for u in all_resolved_urls if u not in direct_urls]
     can_post_channel = bool(TARGET_CHANNEL_ID and is_channel_admin(uid))
 
     if not urls and not direct_urls:
