@@ -411,10 +411,41 @@ document.addEventListener('DOMContentLoaded', () => {
         if (/^(?:[a-z0-9-]+\.)?uguu\.se\/[^\s<>'"]+$/i.test(decG)) {
           return { stream: `https://${decG}` };
         }
+        return {};
+      }
+      if (tok.startsWith('ib_')) {
+        const decIb = fromBase64Url(tok.slice(3)).replace(/^\/+/, '');
+        if (/^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/.test(decIb) && !decIb.includes('..') && !decIb.includes('//')) {
+          const targetIb = `https://imgbasket.com/${decIb}`;
+          if (new URL(targetIb).origin === 'https://imgbasket.com') {
+            if (/\.(mp4|m4v|webm|mkv|mov|m3u8)$/i.test(decIb)) {
+              return { stream: targetIb };
+            }
+            return { url: targetIb };
+          }
+        }
+        return {};
+      }
+      if (tok.startsWith('p_')) {
+        const pid = tok.slice(2);
+        if (/^[A-Za-z0-9_-]{4,32}$/.test(pid)) {
+          return { stream: `https://pixeldrain.com/api/file/${pid}` };
+        }
+        return {};
+      }
+      if (tok.startsWith('pl_')) {
+        const mPl = tok.match(/^pl_(?:(\d+)_)?([A-Za-z0-9_-]{4,32})$/);
+        if (mPl) {
+          const resPl = { url: `https://pixeldrain.com/l/${mPl[2]}` };
+          if (mPl[1]) resPl.idx = parseInt(mPl[1], 10);
+          return resPl;
+        }
+        return {};
       }
       if (tok.startsWith('u_')) {
         const decoded = fromBase64Url(tok.slice(2));
         if (isSafeHttpUrl(decoded)) return { stream: decoded };
+        return {};
       }
       if (/^[a-zA-Z0-9_-]{12,50}$/.test(tok)) return { surl: tok };
     } catch (e) {}
@@ -456,6 +487,22 @@ document.addEventListener('DOMContentLoaded', () => {
           const gTok = `g_${toBase64Url(`${u.hostname}/${fname}`)}`;
           if (gTok.length <= 64) return gTok;
         }
+        if ((u.hostname === 'imgbasket.com' || u.hostname === 'www.imgbasket.com') && fname && !fname.includes('..')) {
+          const ibTok = `ib_${toBase64Url(fname)}`;
+          if (ibTok.length <= 64) return ibTok;
+        }
+        if ((u.hostname === 'pixeldrain.com' || u.hostname === 'www.pixeldrain.com') && fname) {
+          const mPdFile = fname.match(/^(?:u|api\/file)\/([a-zA-Z0-9_-]{4,32})$/);
+          if (mPdFile) {
+            const pTok = `p_${mPdFile[1]}`;
+            if (pTok.length <= 64) return pTok;
+          }
+          const mPdList = fname.match(/^l\/([a-zA-Z0-9_-]{4,32})$/);
+          if (mPdList) {
+            const plTok = idxNum > 0 ? `pl_${idxNum}_${mPdList[1]}` : `pl_${mPdList[1]}`;
+            if (plTok.length <= 64) return plTok;
+          }
+        }
         const uTok = `u_${toBase64Url(stream)}`;
         if (uTok.length <= 64) return uTok;
       } catch (e) {}
@@ -468,7 +515,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const startParamRaw = tg?.initDataUnsafe?.start_param || urlParams.get('tgWebAppStartParam') || '';
   const decodedStart = decodeCompactStartParam(startParamRaw);
 
-  const rawInputUrl = urlParams.get('url') || '';
+  const rawInputUrl = urlParams.get('url') || decodedStart.url || '';
   const rawPathParam = urlParams.get('path') || decodedStart.dirPath || '';
   const requestedIdxRaw = parseInt(urlParams.get('idx') || String(decodedStart.idx || 0), 10);
   const requestedIdx = Number.isFinite(requestedIdxRaw) && requestedIdxRaw >= 0 ? requestedIdxRaw : 0;
@@ -2095,6 +2142,9 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   let stallWatchdogTimer = null;
+  let lastMediaErrorCode = 0;
+  let lastStallTimeout = false;
+
   function clearStallWatchdog() {
     if (stallWatchdogTimer) {
       clearTimeout(stallWatchdogTimer);
@@ -2102,11 +2152,52 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  function scheduleStallFallback(delayMs = 8000, requireNoMetadata = false) {
+    clearStallWatchdog();
+    const watchGen = activeLoadGen;
+    stallWatchdogTimer = setTimeout(() => {
+      if (watchGen !== activeLoadGen) return;
+      if (requireNoMetadata) {
+        if (videoElement.readyState === 0 && !videoElement.error) {
+          lastStallTimeout = true;
+          if (candidateIdx + 1 < playbackQueue.length) {
+            desiredResumeTime = videoElement.currentTime || 0;
+            showToast('⚡ Host timed out, switching route...');
+          }
+          advancePlaybackCandidate();
+        }
+        return;
+      }
+      if (
+        !videoElement.paused &&
+        videoElement.readyState < 3 &&
+        candidateIdx + 1 < playbackQueue.length
+      ) {
+        lastStallTimeout = true;
+        desiredResumeTime = videoElement.currentTime || 0;
+        showToast('⚡ Switching to faster route...');
+        advancePlaybackCandidate();
+      }
+    }, delayMs);
+  }
+
   function advancePlaybackCandidate() {
     clearStallWatchdog();
     candidateIdx++;
     if (candidateIdx >= playbackQueue.length) {
-      showError('Playback Interrupted', 'Unable to decode video stream right now. Tap Try Again or check @teravidsplayer.');
+      if (lastStallTimeout || lastMediaErrorCode === 2) {
+        showError(
+          'Host Timed Out / Too Slow',
+          'This video host timed out while buffering or seeking metadata (common on large non-faststart MP4s on ImgBasket). Try Pixeldrain or re-mux with faststart.'
+        );
+      } else if (lastMediaErrorCode === 4) {
+        showError(
+          'Format or Host Seek Error',
+          'Could not load stream: either the host timed out seeking MP4 metadata (moov atom) or your browser cannot decode the codec (e.g. HEVC/H.265). Try Pixeldrain or H.264/AAC MP4.'
+        );
+      } else {
+        showError('Playback Interrupted', 'Unable to decode video stream right now. Tap Try Again or check @teravidsplayer.');
+      }
       return;
     }
     loadCandidate(playbackQueue[candidateIdx]);
@@ -2114,6 +2205,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function startCandidateQueue(candidates, resumeAt = 0, shouldPlay = isChannelUnlocked) {
     const deduped = dedupeCandidates(candidates);
+    lastMediaErrorCode = 0;
+    lastStallTimeout = false;
 
     if (deduped.length === 0) {
       showError('Missing Stream URL', 'No valid stream URL was available. Tap Try Again to refresh.');
@@ -2243,6 +2336,10 @@ document.addEventListener('DOMContentLoaded', () => {
           updatePlayIcons();
         });
       }
+      if (isChannelUnlocked) {
+        const initTimeoutMs = candidateIdx + 1 < playbackQueue.length ? 11000 : 22000;
+        scheduleStallFallback(initTimeoutMs, true);
+      }
     }
   }
 
@@ -2279,24 +2376,26 @@ document.addEventListener('DOMContentLoaded', () => {
     loader.classList.remove('hidden');
     clearStallWatchdog();
     if (isChannelUnlocked && !videoElement.paused && candidateIdx + 1 < playbackQueue.length) {
-      const watchGen = activeLoadGen;
-      stallWatchdogTimer = setTimeout(() => {
-        if (
-          watchGen === activeLoadGen &&
-          !videoElement.paused &&
-          videoElement.readyState < 3 &&
-          candidateIdx + 1 < playbackQueue.length
-        ) {
-          desiredResumeTime = videoElement.currentTime || 0;
-          showToast('⚡ Switching to faster route...');
-          advancePlaybackCandidate();
-        }
-      }, 8000);
+      scheduleStallFallback(8000, false);
+    } else if (isChannelUnlocked && videoElement.readyState === 0) {
+      scheduleStallFallback(20000, true);
+    }
+  });
+
+  videoElement.addEventListener('stalled', () => {
+    if (!isChannelUnlocked || hlsInstance) return;
+    if (!videoElement.paused && videoElement.readyState < 3 && candidateIdx + 1 < playbackQueue.length) {
+      if (!stallWatchdogTimer) scheduleStallFallback(9000, false);
+    } else if (videoElement.readyState === 0 && !stallWatchdogTimer) {
+      scheduleStallFallback(20000, true);
     }
   });
 
   videoElement.addEventListener('error', (e) => {
     if (hlsInstance) return;
+    if (videoElement.error?.code) {
+      lastMediaErrorCode = videoElement.error.code;
+    }
     console.warn('HTML5 video candidate error, trying next fallback...', e);
     advancePlaybackCandidate();
   });

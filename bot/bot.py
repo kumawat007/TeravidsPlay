@@ -420,6 +420,21 @@ def encode_compact_start_token(
                 tok = f"g_{_b64url_encode(f'{u.hostname}/{fname}')}"
                 if len(tok) <= 64:
                     return tok
+            if u.hostname in ("imgbasket.com", "www.imgbasket.com") and fname and ".." not in fname:
+                tok = f"ib_{_b64url_encode(fname)}"
+                if len(tok) <= 64:
+                    return tok
+            if u.hostname in ("pixeldrain.com", "www.pixeldrain.com") and fname:
+                m_pd_file = re.fullmatch(r"(?:u|api/file)/([A-Za-z0-9_-]{4,32})", fname)
+                if m_pd_file:
+                    tok = f"p_{m_pd_file.group(1)}"
+                    if len(tok) <= 64:
+                        return tok
+                m_pd_list = re.fullmatch(r"l/([A-Za-z0-9_-]{4,32})", fname)
+                if m_pd_list:
+                    tok = f"pl_{idx_num}_{m_pd_list.group(1)}" if idx_num > 0 else f"pl_{m_pd_list.group(1)}"
+                    if len(tok) <= 64:
+                        return tok
             tok = f"u_{_b64url_encode(stream_url)}"
             if len(tok) <= 64:
                 return tok
@@ -460,10 +475,33 @@ def decode_compact_start_token(payload: str) -> Dict[str, Any]:
             dec_g = _b64url_decode(tok[2:]).lstrip("/")
             if re.fullmatch(r"(?:[a-z0-9-]+\.)?uguu\.se/[^\s<>\"']+", dec_g, re.I):
                 return {"stream_url": f"https://{dec_g}"}
+            return {"open": True}
+        if tok.startswith("ib_"):
+            dec_ib = _b64url_decode(tok[3:]).lstrip("/")
+            if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,119}", dec_ib) and ".." not in dec_ib and "//" not in dec_ib:
+                target_ib = f"https://imgbasket.com/{dec_ib}"
+                if re.search(r"\.(mp4|m4v|webm|mkv|mov|m3u8)$", dec_ib, re.I):
+                    return {"stream_url": target_ib}
+                return {"url": target_ib}
+            return {"open": True}
+        if tok.startswith("p_"):
+            pid = tok[2:]
+            if re.fullmatch(r"[A-Za-z0-9_-]{4,32}", pid):
+                return {"stream_url": f"https://pixeldrain.com/api/file/{pid}"}
+            return {"open": True}
+        if tok.startswith("pl_"):
+            m_pl = re.fullmatch(r"pl_(?:(\d+)_)?([A-Za-z0-9_-]{4,32})", tok)
+            if m_pl:
+                res_pl: Dict[str, Any] = {"url": f"https://pixeldrain.com/l/{m_pl.group(2)}"}
+                if m_pl.group(1):
+                    res_pl["idx"] = int(m_pl.group(1))
+                return res_pl
+            return {"open": True}
         if tok.startswith("u_"):
             u = _b64url_decode(tok[2:])
             if u.startswith("https://"):
                 return {"stream_url": u}
+            return {"open": True}
         if re.fullmatch(r"[A-Za-z0-9_-]{12,50}", tok):
             return {"surl": tok}
     except Exception:
@@ -500,6 +538,11 @@ def build_player_url_from_compact_token(payload: str) -> str:
         params = [f"v={urllib.parse.quote(info['surl'], safe='')}"]
         if info.get("dir_path"):
             params.append(f"path={urllib.parse.quote(info['dir_path'], safe='')}")
+        if info.get("idx", 0) > 0:
+            params.append(f"idx={info['idx']}")
+        return f"{base}/?{'&'.join(params)}"
+    if info.get("url"):
+        params = [f"url={urllib.parse.quote(info['url'], safe='')}"]
         if info.get("idx", 0) > 0:
             params.append(f"idx={info['idx']}")
         return f"{base}/?{'&'.join(params)}"

@@ -1857,6 +1857,22 @@ function encodeCompactStartToken({ surl = "", dirPath = "", idx = 0, streamUrl =
         const gTok = `g_${toBase64Url(`${u.hostname}/${fname}`)}`;
         if (gTok.length <= 64) return gTok;
       }
+      if ((u.hostname === "imgbasket.com" || u.hostname === "www.imgbasket.com") && fname && !fname.includes("..")) {
+        const ibTok = `ib_${toBase64Url(fname)}`;
+        if (ibTok.length <= 64) return ibTok;
+      }
+      if ((u.hostname === "pixeldrain.com" || u.hostname === "www.pixeldrain.com") && fname) {
+        const mPdFile = fname.match(/^(?:u|api\/file)\/([a-zA-Z0-9_-]{4,32})$/);
+        if (mPdFile) {
+          const pTok = `p_${mPdFile[1]}`;
+          if (pTok.length <= 64) return pTok;
+        }
+        const mPdList = fname.match(/^l\/([a-zA-Z0-9_-]{4,32})$/);
+        if (mPdList) {
+          const plTok = idxNum > 0 ? `pl_${idxNum}_${mPdList[1]}` : `pl_${mPdList[1]}`;
+          if (plTok.length <= 64) return plTok;
+        }
+      }
       const uTok = `u_${toBase64Url(streamUrl)}`;
       if (uTok.length <= 64) return uTok;
     } catch (e) {}
@@ -2317,7 +2333,9 @@ export default {
         const caption = `🎬 <b>${cleanTitle}</b>\n\n📦 <b>Size:</b> ${sizeLabel}`;
 
         const isPrivateChat = msg.chat?.type === "private";
-        const compactTok = encodeCompactStartToken({ surl, dirPath, streamUrl });
+        const compactSourceUrl =
+          totalCount > 1 && /pixeldrain\.com\/l\//i.test(extracted) ? extracted : streamUrl;
+        const compactTok = encodeCompactStartToken({ surl, dirPath, streamUrl: compactSourceUrl });
         const channelBtnUrl = buildMiniAppDeepLink(compactTok, env);
         const btnText = totalCount > 1
           ? `🟢 ▶️ WATCH PLAYLIST (${totalCount} VIDEOS) 🍿`
