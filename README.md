@@ -3,7 +3,6 @@
 # 🎬 TeravidsPlay
 > Ultra-fast, ad-free cinema video player & 24/7 Telegram channel bot.
 
-[![Live Player](https://img.shields.io/badge/Live%20Player-teravidsplayer.vercel.app-0088cc?style=flat-square&logo=vercel)](https://teravidsplayer.vercel.app)
 [![Telegram](https://img.shields.io/badge/Channel-@teravidsplayer-229ED9?style=flat-square&logo=telegram)](https://t.me/teravidsplayer)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](LICENSE)
 
@@ -17,7 +16,7 @@
 
 ### ✨ Features
 - 🚀 **Telegram Mini App Player:** Full HD 1080p, zero ads, stream-only privacy, 4X turbo speed & 300% audio boost.
-- 🌐 **Multi-Platform Link Streaming:** Supports **TeraBox** (videos & folders), **Pixeldrain** (`/u/` files & `/l/` albums), **ImgBasket** (up to 20 GB videos & pages), **Qu.ax**, **Catbox.moe** (files & `/c/` albums), **Litterbox**, **Uguu.se**, and direct `.mp4` / `.m3u8` URLs.
+- 🌐 **Multi-Platform Link Streaming:** Supports **TeraBox** (videos & folders) URLs.
 - 🤖 **24/7 Channel Bot:** Auto-extracts real video names, sizes, thumbnails & video frames with verified `@teravidsplayer` Mini App lock.
 - ⚡ **Edge Proxy & Verifier:** Cloudflare Worker handles HTTP 206 byte-ranges, HLS playlists, ISP-block bypass & cryptographic Telegram `initData` verification.
 
