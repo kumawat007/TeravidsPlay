@@ -16,8 +16,12 @@
           "value": "camera=(), geolocation=(), microphone=()"
         },
         {
+          "key": "Strict-Transport-Security",
+          "value": "max-age=31536000; includeSubDomains"
+        },
+        {
           "key": "Content-Security-Policy",
-          "value": "default-src 'self'; script-src 'self' https://telegram.org https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; media-src 'self' https: blob:; connect-src 'self' https://teravidsplay.proxyking.workers.dev https://*.workers.dev https://*.replit.dev https://*.replit.app https://*.qzz.io https://*.1024terabox.com https://*.teraboxcdn.com https://*.catbox.moe https://*.r2.dev https://*.b-cdn.net https://*.archive.org https://cdn.jsdelivr.net; object-src 'none'; base-uri 'self'; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org;"
+          "value": "default-src 'self'; script-src 'self' https://telegram.org https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; media-src 'self' https: blob:; connect-src 'self' https://teravidsplay.proxyking.workers.dev https://*.workers.dev https://*.replit.dev https://*.replit.app https://*.qzz.io https://*.1024terabox.com https://*.teraboxcdn.com https://*.catbox.moe https://qu.ax https://*.qu.ax https://*.uguu.se https://pixeldrain.com https://*.pixeldrain.com https://imgbasket.com https://*.imgbasket.com https://*.r2.dev https://*.b-cdn.net https://*.archive.org https://cdn.jsdelivr.net; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org;"
         }
       ]
     }

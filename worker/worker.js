@@ -75,6 +75,11 @@ const ALLOWED_TERABOX_HOSTS = [
   "catbox.moe",
   "files.catbox.moe",
   "litter.catbox.moe",
+  "litterbox.catbox.moe",
+  "qu.ax",
+  "uguu.se",
+  "pixeldrain.com",
+  "imgbasket.com",
   "archive.org",
   "r2.dev",
   "b-cdn.net",
@@ -123,11 +128,19 @@ function hostMatchesList(hostname, list) {
   return list.some((allowed) => host === allowed || host.endsWith("." + allowed));
 }
 
+function hasSafeUrlPortAndNoCredentials(u) {
+  if (!u) return false;
+  if (u.username || u.password) return false;
+  if (u.port && u.port !== "80" && u.port !== "443") return false;
+  return true;
+}
+
 function isAllowedProxyUrl(urlString) {
   if (!urlString) return false;
   try {
     const u = new URL(urlString);
     if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    if (!hasSafeUrlPortAndNoCredentials(u)) return false;
     return hostMatchesList(u.hostname, ALLOWED_TERABOX_HOSTS);
   } catch (e) {
     return false;
@@ -139,6 +152,7 @@ function isTeraBoxOrShortenerUrl(urlString) {
   try {
     const u = new URL(urlString);
     if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    if (!hasSafeUrlPortAndNoCredentials(u)) return false;
     return (
       hostMatchesList(u.hostname, ALLOWED_TERABOX_HOSTS) ||
       hostMatchesList(u.hostname, ALLOWED_SHORTENERS)
@@ -285,6 +299,15 @@ function parseSurlTokens(input) {
   if (/^https?:\/+/i.test(str)) {
     str = str.replace(/^https?:\/+/i, "https://");
   }
+  if (
+    isImgBasketUrl(str) ||
+    isPixeldrainUrl(str) ||
+    isCatboxAlbumUrl(str) ||
+    isDiskWalaUrl(str) ||
+    isDirectMediaUrl(str)
+  ) {
+    return null;
+  }
   let rawToken = "";
 
   const pathMatch = str.match(/\/(?:s|v)\/([a-zA-Z0-9_-]+)/);
@@ -331,33 +354,54 @@ function formatBytes(bytes) {
   }
 }
 
-function getContextualHeaders(targetUrl) {
+function getContextualHeaders(targetUrl, env = {}) {
   let referer = "https://www.terabox.com/";
   let origin = "https://www.terabox.com";
+  let authHeader = "";
   try {
     const host = new URL(targetUrl).hostname.toLowerCase();
     if (
-      host.includes("replit.dev") ||
-      host.includes("replit.app") ||
-      host.includes("repl.co") ||
-      host.includes("iteraplay") ||
-      host.includes("qzz.io") ||
-      host.includes("pterabox.")
+      hostMatchesList(host, [
+        "replit.dev",
+        "replit.app",
+        "repl.co",
+        "iteraplay.in",
+        "iteraplay.com",
+        "qzz.io",
+        "pterabox.com",
+      ])
     ) {
       referer = "https://iteraplay.in/";
       origin = "https://iteraplay.in";
-    } else if (host.includes("terabox.app")) {
+    } else if (hostMatchesList(host, ["terabox.app"])) {
       referer = "https://www.terabox.app/";
       origin = "https://www.terabox.app";
-    } else if (host.includes("catbox.moe")) {
+    } else if (hostMatchesList(host, ["catbox.moe"])) {
       referer = "https://catbox.moe/";
       origin = "https://catbox.moe";
-    } else if (host.includes("archive.org")) {
+    } else if (hostMatchesList(host, ["qu.ax"])) {
+      referer = "https://qu.ax/";
+      origin = "https://qu.ax";
+    } else if (hostMatchesList(host, ["uguu.se"])) {
+      referer = "https://uguu.se/";
+      origin = "https://uguu.se";
+    } else if (hostMatchesList(host, ["imgbasket.com"])) {
+      referer = "https://imgbasket.com/";
+      origin = "https://imgbasket.com";
+    } else if (hostMatchesList(host, ["pixeldrain.com"])) {
+      // Omit cross-origin Referer/Origin for Pixeldrain API; attach optional Basic Auth if configured
+      referer = "";
+      origin = "";
+      const pdKey = (env.PIXELDRAIN_API_KEY || "").trim();
+      if (pdKey) {
+        authHeader = `Basic ${btoa(":" + pdKey)}`;
+      }
+    } else if (hostMatchesList(host, ["archive.org"])) {
       referer = "https://archive.org/";
       origin = "https://archive.org";
     }
   } catch (e) {}
-  return { referer, origin };
+  return { referer, origin, authHeader };
 }
 
 function isDirectMediaUrl(urlString) {
@@ -431,6 +475,29 @@ async function fetchWithTimeout(resource, options = {}, timeoutMs = 5000) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchAllowedPage(startUrl, options = {}, timeoutMs = 8000, maxRedirects = 4) {
+  let currentUrl = startUrl;
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    if (!isAllowedProxyUrl(currentUrl)) {
+      throw new Error("Blocked unauthorized URL");
+    }
+    const resp = await fetchWithTimeout(currentUrl, { ...options, redirect: "manual" }, timeoutMs);
+    if ([301, 302, 303, 307, 308].includes(resp.status)) {
+      const loc = resp.headers.get("Location");
+      try { await resp.body?.cancel(); } catch (e) {}
+      if (!loc) return resp;
+      const nextUrl = new URL(loc, currentUrl).toString();
+      if (!isAllowedProxyUrl(nextUrl)) {
+        throw new Error("Blocked redirect target");
+      }
+      currentUrl = nextUrl;
+      continue;
+    }
+    return resp;
+  }
+  throw new Error("Too many redirects");
 }
 
 /**
@@ -774,6 +841,511 @@ async function resolveDiskWalaLink(diskwalaUrl, env = {}) {
   };
 }
 
+function decodeHtmlEntities(str) {
+  return String(str || "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#x27;/g, "'");
+}
+
+function isVideoFilename(name) {
+  return /\.(mp4|mkv|webm|mov|m4v|avi|flv|ts)$/i.test(String(name || "").trim());
+}
+
+function parsePlatformAlias(rawInput) {
+  const s = String(rawInput || "").trim();
+  const cbMatch = s.match(/^cb_([a-zA-Z0-9]{4,16})$/);
+  if (cbMatch) return `https://catbox.moe/c/${cbMatch[1]}`;
+  const pdMatch = s.match(/^pd_([a-zA-Z0-9]{4,24})$/);
+  if (pdMatch) return `https://pixeldrain.com/u/${pdMatch[1]}`;
+  const plMatch = s.match(/^pl_([a-zA-Z0-9]{4,24})$/);
+  if (plMatch) return `https://pixeldrain.com/l/${plMatch[1]}`;
+  return "";
+}
+
+function parseCatboxAlbumId(urlString) {
+  if (!urlString) return null;
+  try {
+    const u = new URL(urlString);
+    if (!hostMatchesList(u.hostname, ["catbox.moe"])) return null;
+    const m = u.pathname.match(/^\/c\/([a-zA-Z0-9]{4,16})\/?$/);
+    return m ? m[1] : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function isCatboxAlbumUrl(urlString) {
+  return Boolean(parseCatboxAlbumId(urlString));
+}
+
+async function resolveCatboxAlbum(albumUrl, ctx = null, bypassCache = false) {
+  const albumId = parseCatboxAlbumId(albumUrl);
+  if (!albumId) {
+    return { success: false, platform: "catbox-album", message: "Invalid Catbox album ID." };
+  }
+
+  const cacheKeyUrl = `https://teravidsplay-cache.internal/v2/catbox-album?id=${encodeURIComponent(albumId)}`;
+  if (!bypassCache && typeof caches !== "undefined" && caches.default) {
+    try {
+      const cached = await caches.default.match(cacheKeyUrl);
+      if (cached) {
+        const cachedData = await cached.json();
+        if (cachedData && cachedData.success && Array.isArray(cachedData.videos) && cachedData.videos.length > 0) {
+          return cachedData;
+        }
+      }
+    } catch (e) {}
+  }
+
+  try {
+    const resp = await fetchAllowedPage(
+      `https://catbox.moe/c/${encodeURIComponent(albumId)}`,
+      {
+        headers: {
+          "User-Agent": DEFAULT_UA,
+          "Referer": "https://catbox.moe/",
+          "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        },
+      },
+      8000
+    );
+    if (!resp.ok) {
+      return {
+        success: false,
+        platform: "catbox-album",
+        surl: `cb_${albumId}`,
+        message: resp.status === 404 ? "Catbox album not found." : `Catbox album returned HTTP ${resp.status}.`,
+      };
+    }
+
+    const html = await resp.text();
+    const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
+    let albumTitle = titleMatch ? decodeHtmlEntities(titleMatch[1]).replace(/\s*[-|]\s*Catbox(?:\.moe)?\s*$/i, "").trim() : "";
+    if (!albumTitle || /^catbox/i.test(albumTitle)) {
+      const h1Match = html.match(/<h1[^>]*>([^<]+)<\/h1>/i);
+      if (h1Match) albumTitle = decodeHtmlEntities(h1Match[1]).trim();
+    }
+
+    const fileUrlMatches = html.match(/https?:\/\/files\.catbox\.moe\/[a-zA-Z0-9._-]+/gi) || [];
+    const seen = new Set();
+    const videoUrls = [];
+    for (const rawUrl of fileUrlMatches) {
+      const normalized = rawUrl.replace(/^http:\/\//i, "https://");
+      if (!seen.has(normalized) && isVideoFilename(normalized)) {
+        seen.add(normalized);
+        videoUrls.push(normalized);
+      }
+    }
+
+    if (videoUrls.length === 0) {
+      return {
+        success: false,
+        platform: "catbox-album",
+        surl: `cb_${albumId}`,
+        message: "No playable video files found in this Catbox album.",
+      };
+    }
+
+    const videos = videoUrls.map((fileUrl, idx) => {
+      const fname = decodeURIComponent(fileUrl.split("/").pop() || `Video_${idx + 1}.mp4`);
+      const cleanName = fname.replace(/\.[a-z0-9]{2,5}$/i, "").replace(/[_-]+/g, " ").trim() || `Catbox Video ${idx + 1}`;
+      return {
+        fileId: fname,
+        title: albumTitle && videoUrls.length === 1 ? albumTitle : cleanName,
+        size: 0,
+        quality: "HD",
+        thumbnailUrl: "",
+        stream_url: fileUrl,
+        hls_url: "",
+        source: "catbox-album",
+      };
+    });
+
+    const payload = {
+      success: true,
+      platform: "catbox-album",
+      surl: `cb_${albumId}`,
+      dirPath: albumTitle ? `/${albumTitle}` : "",
+      videos,
+    };
+
+    if (typeof caches !== "undefined" && caches.default) {
+      const cacheResp = new Response(JSON.stringify(payload), {
+        headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=180" },
+      });
+      if (ctx && typeof ctx.waitUntil === "function") {
+        ctx.waitUntil(caches.default.put(cacheKeyUrl, cacheResp));
+      } else {
+        caches.default.put(cacheKeyUrl, cacheResp).catch(() => {});
+      }
+    }
+
+    return payload;
+  } catch (e) {
+    return {
+      success: false,
+      platform: "catbox-album",
+      surl: `cb_${albumId}`,
+      message: "Failed to fetch Catbox album.",
+    };
+  }
+}
+
+function parsePixeldrainTarget(urlString) {
+  if (!urlString) return null;
+  try {
+    const u = new URL(urlString);
+    if (!hostMatchesList(u.hostname, ["pixeldrain.com"])) return null;
+    const fileMatch = u.pathname.match(/^\/(?:u|api\/file)\/([a-zA-Z0-9_-]{4,24})\/?$/);
+    if (fileMatch) return { kind: "file", id: fileMatch[1] };
+    const listMatch = u.pathname.match(/^\/(?:l|api\/list)\/([a-zA-Z0-9_-]{4,24})\/?$/);
+    if (listMatch) return { kind: "list", id: listMatch[1] };
+    return null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function isPixeldrainUrl(urlString) {
+  return Boolean(parsePixeldrainTarget(urlString));
+}
+
+async function resolvePixeldrainLink(pixeldrainUrl, env = {}, ctx = null, bypassCache = false) {
+  const target = parsePixeldrainTarget(pixeldrainUrl);
+  if (!target) {
+    return { success: false, platform: "pixeldrain", message: "Invalid Pixeldrain link ID." };
+  }
+
+  const surlToken = `${target.kind === "list" ? "pl" : "pd"}_${target.id}`;
+  const cacheKeyUrl = `https://teravidsplay-cache.internal/v2/pixeldrain?kind=${target.kind}&id=${encodeURIComponent(target.id)}`;
+  if (!bypassCache && typeof caches !== "undefined" && caches.default) {
+    try {
+      const cached = await caches.default.match(cacheKeyUrl);
+      if (cached) {
+        const cachedData = await cached.json();
+        if (cachedData && cachedData.success && Array.isArray(cachedData.videos) && cachedData.videos.length > 0) {
+          return cachedData;
+        }
+      }
+    } catch (e) {}
+  }
+
+  const pdKey = (env.PIXELDRAIN_API_KEY || "").trim();
+  const headers = {
+    "User-Agent": DEFAULT_UA,
+    "Accept": "application/json",
+  };
+  if (pdKey) {
+    headers["Authorization"] = `Basic ${btoa(":" + pdKey)}`;
+  }
+
+  const buildThumbUrl = (fileId, hasThumb) =>
+    hasThumb ? `https://pixeldrain.com/api/file/${encodeURIComponent(fileId)}/thumbnail?width=640&height=360` : "";
+
+  try {
+    if (target.kind === "list") {
+      const resp = await fetchAllowedPage(
+        `https://pixeldrain.com/api/list/${encodeURIComponent(target.id)}`,
+        { headers },
+        8000
+      );
+      if (!resp.ok) {
+        return {
+          success: false,
+          platform: "pixeldrain",
+          surl: surlToken,
+          message: resp.status === 404 ? "Pixeldrain list not found or expired." : `Pixeldrain returned HTTP ${resp.status}.`,
+        };
+      }
+      const data = await resp.json();
+      const rawFiles = Array.isArray(data?.files) ? data.files : [];
+      const videoFiles = rawFiles.filter(
+        (f) =>
+          f &&
+          f.id &&
+          (String(f.mime_type || "").toLowerCase().startsWith("video/") || isVideoFilename(f.name || ""))
+      );
+      if (videoFiles.length === 0) {
+        return {
+          success: false,
+          platform: "pixeldrain",
+          surl: surlToken,
+          message: "No playable video files found in this Pixeldrain album.",
+        };
+      }
+      const videos = videoFiles.map((f, idx) => ({
+        fileId: String(f.id),
+        title: f.name || `Pixeldrain Video ${idx + 1}`,
+        size: Number(f.size || 0),
+        quality: "HD",
+        thumbnailUrl: buildThumbUrl(f.id, Boolean(f.thumbnail_href)),
+        stream_url: `https://pixeldrain.com/api/file/${encodeURIComponent(f.id)}`,
+        hls_url: "",
+        source: "pixeldrain-list",
+      }));
+
+      const payload = {
+        success: true,
+        platform: "pixeldrain",
+        surl: surlToken,
+        dirPath: data?.title ? `/${data.title}` : "",
+        videos,
+      };
+      if (typeof caches !== "undefined" && caches.default) {
+        const cacheResp = new Response(JSON.stringify(payload), {
+          headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=180" },
+        });
+        if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(caches.default.put(cacheKeyUrl, cacheResp));
+        else caches.default.put(cacheKeyUrl, cacheResp).catch(() => {});
+      }
+      return payload;
+    }
+
+    const resp = await fetchAllowedPage(
+      `https://pixeldrain.com/api/file/${encodeURIComponent(target.id)}/info`,
+      { headers },
+      8000
+    );
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok || !data || data.success === false) {
+      return {
+        success: false,
+        platform: "pixeldrain",
+        surl: surlToken,
+        message: data?.message || (resp.status === 404 ? "Pixeldrain file not found or expired." : `Pixeldrain returned HTTP ${resp.status}.`),
+      };
+    }
+
+    const mime = String(data.mime_type || "").toLowerCase();
+    const fname = String(data.name || "");
+    if (mime && !mime.startsWith("video/") && mime !== "application/octet-stream" && !isVideoFilename(fname)) {
+      return {
+        success: false,
+        platform: "pixeldrain",
+        surl: surlToken,
+        message: `Unsupported Pixeldrain file type (${mime || "non-video"}).`,
+      };
+    }
+
+    const thumbUrl = buildThumbUrl(target.id, Boolean(data.thumbnail_href));
+    const availability = String(data.availability || "").toLowerCase();
+    if (availability) {
+      const needsKey = !pdKey && (availability.includes("captcha") || availability.includes("rate_limited") || availability.includes("hotlink"));
+      return {
+        success: false,
+        platform: "pixeldrain",
+        surl: surlToken,
+        requires_auth_api: needsKey,
+        message:
+          data.availability_message ||
+          (needsKey
+            ? "Pixeldrain free hotlink/rate limit reached for this file. Configure PIXELDRAIN_API_KEY or open on pixeldrain.com."
+            : `Pixeldrain file unavailable (${data.availability}).`),
+        partial_metadata: {
+          title: fname || `Pixeldrain Video ${target.id}`,
+          size: Number(data.size || 0),
+          thumbnailUrl: thumbUrl,
+        },
+      };
+    }
+
+    const payload = {
+      success: true,
+      platform: "pixeldrain",
+      surl: surlToken,
+      dirPath: "",
+      videos: [
+        {
+          fileId: String(target.id),
+          title: fname || `Pixeldrain Video ${target.id}`,
+          size: Number(data.size || 0),
+          quality: "HD",
+          thumbnailUrl: thumbUrl,
+          stream_url: `https://pixeldrain.com/api/file/${encodeURIComponent(target.id)}`,
+          hls_url: "",
+          source: "pixeldrain",
+        },
+      ],
+    };
+
+    if (typeof caches !== "undefined" && caches.default) {
+      const cacheResp = new Response(JSON.stringify(payload), {
+        headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=180" },
+      });
+      if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(caches.default.put(cacheKeyUrl, cacheResp));
+      else caches.default.put(cacheKeyUrl, cacheResp).catch(() => {});
+    }
+    return payload;
+  } catch (e) {
+    return {
+      success: false,
+      platform: "pixeldrain",
+      surl: surlToken,
+      message: "Failed to resolve Pixeldrain link.",
+    };
+  }
+}
+
+function isImgBasketUrl(urlString) {
+  if (!urlString) return false;
+  try {
+    const u = new URL(urlString);
+    return hostMatchesList(u.hostname, ["imgbasket.com"]);
+  } catch (e) {
+    return false;
+  }
+}
+
+async function resolveImgBasketLink(imgBasketUrl, ctx = null, bypassCache = false) {
+  let parsed;
+  try {
+    parsed = new URL(imgBasketUrl);
+  } catch (e) {
+    return { success: false, platform: "imgbasket", message: "Invalid ImgBasket link." };
+  }
+  if (!hostMatchesList(parsed.hostname, ["imgbasket.com"])) {
+    return { success: false, platform: "imgbasket", message: "Invalid ImgBasket domain." };
+  }
+  if (isDirectMediaUrl(imgBasketUrl)) {
+    return resolveDirectMediaPayload(imgBasketUrl);
+  }
+
+  const cacheKeyUrl = `https://teravidsplay-cache.internal/v2/imgbasket?u=${encodeURIComponent(parsed.href)}`;
+  if (!bypassCache && typeof caches !== "undefined" && caches.default) {
+    try {
+      const cached = await caches.default.match(cacheKeyUrl);
+      if (cached) {
+        const cachedData = await cached.json();
+        if (cachedData && cachedData.success && Array.isArray(cachedData.videos) && cachedData.videos.length > 0) {
+          return cachedData;
+        }
+      }
+    } catch (e) {}
+  }
+
+  try {
+    const resp = await fetchAllowedPage(
+      parsed.href,
+      {
+        headers: {
+          "User-Agent": DEFAULT_UA,
+          "Referer": "https://imgbasket.com/",
+          "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        },
+      },
+      8000
+    );
+    if (!resp.ok) {
+      try { await resp.body?.cancel(); } catch (e) {}
+      return {
+        success: false,
+        platform: "imgbasket",
+        message: resp.status === 404 ? "ImgBasket link not found or expired." : `ImgBasket returned HTTP ${resp.status}.`,
+      };
+    }
+
+    const ctype = (resp.headers.get("Content-Type") || "").toLowerCase();
+    if (ctype.startsWith("video/")) {
+      const contentLen = Number(resp.headers.get("Content-Length") || 0);
+      try { await resp.body?.cancel(); } catch (e) {}
+      const payload = resolveDirectMediaPayload(resp.url || parsed.href);
+      if (payload && contentLen > 0 && payload.videos?.[0]) {
+        payload.videos[0].size = contentLen;
+      }
+      return payload;
+    }
+
+    const html = (await resp.text()).slice(0, 512000);
+    if (/type=["']password["']/i.test(html) && !/<(?:video|source)\b/i.test(html)) {
+      return {
+        success: false,
+        platform: "imgbasket",
+        message: "This ImgBasket link is password-protected; remove the password or use the direct file link.",
+      };
+    }
+
+    const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
+    let pageTitle = titleMatch ? decodeHtmlEntities(titleMatch[1]).replace(/\s*[·|-]\s*ImgBasket.*$/i, "").trim() : "";
+
+    const thumbMatch = html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i);
+    const thumbUrl = thumbMatch ? new URL(decodeHtmlEntities(thumbMatch[1]), parsed.href).toString() : "";
+
+    const mediaCandidates = [];
+    const pushCand = (raw) => {
+      if (!raw) return;
+      try {
+        const abs = new URL(decodeHtmlEntities(raw), parsed.href).toString();
+        if (isAllowedProxyUrl(abs) && !mediaCandidates.includes(abs)) {
+          mediaCandidates.push(abs);
+        }
+      } catch (e) {}
+    };
+
+    const ogVidRe = /<meta[^>]+(?:property|name)=["']og:video(?::secure_url|:url)?["'][^>]+content=["']([^"']+)["']/gi;
+    let m;
+    while ((m = ogVidRe.exec(html)) !== null) pushCand(m[1]);
+
+    const srcTagRe = /<(?:video|source)\b[^>]+src=["']([^"']+)["']/gi;
+    while ((m = srcTagRe.exec(html)) !== null) pushCand(m[1]);
+
+    const directExtRe = /https?:\/\/[^\s"'<>]+?\.(?:mp4|webm|mov|m4v|mkv)(?:\?[^\s"'<>]*)?/gi;
+    while ((m = directExtRe.exec(html)) !== null) pushCand(m[0]);
+
+    if (mediaCandidates.length === 0) {
+      return {
+        success: false,
+        platform: "imgbasket",
+        message: "No playable video stream found on this ImgBasket link. Try pasting the Direct link from ImgBasket.",
+      };
+    }
+
+    const videos = mediaCandidates.map((streamUrl, idx) => {
+      const cleanName = decodeURIComponent(new URL(streamUrl).pathname.split("/").pop() || "")
+        .replace(/\.[a-z0-9]{2,5}$/i, "")
+        .replace(/[_-]+/g, " ")
+        .trim();
+      return {
+        fileId: `ib_${idx + 1}`,
+        title: (mediaCandidates.length === 1 && pageTitle) ? pageTitle : (cleanName || `ImgBasket Video ${idx + 1}`),
+        size: 0,
+        quality: "HD",
+        thumbnailUrl: idx === 0 && isAllowedProxyUrl(thumbUrl) ? thumbUrl : "",
+        stream_url: streamUrl,
+        hls_url: "",
+        source: "imgbasket",
+      };
+    });
+
+    const payload = {
+      success: true,
+      platform: "imgbasket",
+      surl: "",
+      dirPath: mediaCandidates.length > 1 && pageTitle ? `/${pageTitle}` : "",
+      videos,
+    };
+
+    if (typeof caches !== "undefined" && caches.default) {
+      const cacheResp = new Response(JSON.stringify(payload), {
+        headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=180" },
+      });
+      if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(caches.default.put(cacheKeyUrl, cacheResp));
+      else caches.default.put(cacheKeyUrl, cacheResp).catch(() => {});
+    }
+
+    return payload;
+  } catch (e) {
+    return {
+      success: false,
+      platform: "imgbasket",
+      message: "Failed to resolve ImgBasket link.",
+    };
+  }
+}
+
 function mergeVideoMetadataFallbacks(videos, fallbackList) {
   if (!Array.isArray(videos) || !Array.isArray(fallbackList) || fallbackList.length === 0) return videos;
   const byTitle = new Map();
@@ -801,8 +1373,10 @@ function mergeVideoMetadataFallbacks(videos, fallbackList) {
  */
 async function resolveTeraBoxStream(surlOrUrl, env = {}, ctx = null, bypassCache = false) {
   const rawInput = (surlOrUrl || "").trim();
-  const looksLikeUrl = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawInput) || /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\//.test(rawInput);
-  let normalizedUrl = rawInput;
+  const aliasUrl = parsePlatformAlias(rawInput);
+  const inputToProcess = aliasUrl || rawInput;
+  const looksLikeUrl = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(inputToProcess) || /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\//.test(inputToProcess);
+  let normalizedUrl = inputToProcess;
   if (/^https?:\/+/i.test(normalizedUrl)) {
     normalizedUrl = normalizedUrl.replace(/^https?:\/+/i, "https://");
   } else if (/^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\//.test(normalizedUrl)) {
@@ -817,7 +1391,7 @@ async function resolveTeraBoxStream(surlOrUrl, env = {}, ctx = null, bypassCache
     };
   }
 
-  const candidateInput = looksLikeUrl ? normalizedUrl : rawInput;
+  const candidateInput = looksLikeUrl ? normalizedUrl : inputToProcess;
   const expanded = isShortenerUrl(candidateInput) ? await expandShortUrl(candidateInput) : candidateInput;
 
   if (/^https?:\/\//i.test(expanded) && !isTeraBoxOrShortenerUrl(expanded)) {
@@ -831,6 +1405,18 @@ async function resolveTeraBoxStream(surlOrUrl, env = {}, ctx = null, bypassCache
 
   if (isDiskWalaUrl(expanded) || isDiskWalaUrl(candidateInput)) {
     return await resolveDiskWalaLink(isDiskWalaUrl(expanded) ? expanded : candidateInput, env);
+  }
+
+  if (isPixeldrainUrl(expanded) || isPixeldrainUrl(candidateInput)) {
+    return await resolvePixeldrainLink(isPixeldrainUrl(expanded) ? expanded : candidateInput, env, ctx, bypassCache);
+  }
+
+  if (isCatboxAlbumUrl(expanded) || isCatboxAlbumUrl(candidateInput)) {
+    return await resolveCatboxAlbum(isCatboxAlbumUrl(expanded) ? expanded : candidateInput, ctx, bypassCache);
+  }
+
+  if (isImgBasketUrl(expanded) || isImgBasketUrl(candidateInput)) {
+    return await resolveImgBasketLink(isImgBasketUrl(expanded) ? expanded : candidateInput, ctx, bypassCache);
   }
 
   if (/^https?:\/\//i.test(expanded) && isDirectMediaUrl(expanded)) {
@@ -997,16 +1583,27 @@ async function resolveTeraBoxStream(surlOrUrl, env = {}, ctx = null, bypassCache
 /**
  * Fetches upstream response while enforcing SSRF allowlist on all redirect hops.
  */
-async function fetchAllowedUpstream(targetUrl, method = "GET", rangeHeader = null) {
+async function fetchAllowedUpstream(targetUrl, method = "GET", rangeHeader = null, env = {}) {
   const upstreamHeaders = new Headers();
   const isPlaylistRequest = targetUrl.toLowerCase().includes(".m3u8") || targetUrl.includes("/hls");
-  if (rangeHeader && !isPlaylistRequest) upstreamHeaders.set("Range", rangeHeader);
+  const cleanRange = (rangeHeader || "").trim();
+  if (cleanRange && cleanRange.length <= 64 && /^bytes=\d*-\d*$/i.test(cleanRange) && !isPlaylistRequest) {
+    upstreamHeaders.set("Range", cleanRange);
+  }
 
-  const { referer, origin } = getContextualHeaders(targetUrl);
+  const applyCtxHeaders = (u) => {
+    const { referer, origin, authHeader } = getContextualHeaders(u, env);
+    if (referer) upstreamHeaders.set("Referer", referer);
+    else upstreamHeaders.delete("Referer");
+    if (origin) upstreamHeaders.set("Origin", origin);
+    else upstreamHeaders.delete("Origin");
+    if (authHeader) upstreamHeaders.set("Authorization", authHeader);
+    else upstreamHeaders.delete("Authorization");
+  };
+
   upstreamHeaders.set("User-Agent", DEFAULT_UA);
-  upstreamHeaders.set("Referer", referer);
-  upstreamHeaders.set("Origin", origin);
   upstreamHeaders.set("Accept", "*/*");
+  applyCtxHeaders(targetUrl);
 
   let currentUrl = targetUrl;
   let redirectCount = 0;
@@ -1032,9 +1629,7 @@ async function fetchAllowedUpstream(targetUrl, method = "GET", rangeHeader = nul
       if (!isAllowedProxyUrl(nextUrl)) {
         return { errorStatus: 403, errorBody: "Access Denied: Redirected domain is not permitted." };
       }
-      const nextCtx = getContextualHeaders(nextUrl);
-      upstreamHeaders.set("Referer", nextCtx.referer);
-      upstreamHeaders.set("Origin", nextCtx.origin);
+      applyCtxHeaders(nextUrl);
       currentUrl = nextUrl;
       redirectCount++;
       continue;
@@ -1048,12 +1643,13 @@ async function fetchAllowedUpstream(targetUrl, method = "GET", rangeHeader = nul
 /**
  * Builds proxied streaming / download Response (handling HLS M3U8 rewrites, Range 206, images, and attachments).
  */
-async function serveProxiedMedia(request, workerOrigin, targetUrl) {
+async function serveProxiedMedia(request, workerOrigin, targetUrl, env = {}) {
   const range = request.headers.get("Range");
   const { upstreamResponse, finalUrl, errorStatus, errorBody } = await fetchAllowedUpstream(
     targetUrl,
     request.method === "HEAD" ? "HEAD" : "GET",
-    range
+    range,
+    env
   );
 
   if (errorStatus) {
@@ -1075,13 +1671,13 @@ async function serveProxiedMedia(request, workerOrigin, targetUrl) {
   // Block executable web document/script proxying to prevent Stored/Reflected XSS on Worker origin
   if (
     !isM3U8 &&
-    /(text\/html|application\/xhtml\+xml|image\/svg\+xml|text\/javascript|application\/javascript|application\/ecmascript)/i.test(
+    /(text\/html|application\/xhtml\+xml|image\/svg\+xml|text\/javascript|application\/javascript|application\/x-javascript|text\/ecmascript|application\/ecmascript|text\/xml|application\/xml|application\/xslt\+xml)/i.test(
       contentType
     )
   ) {
     try { await upstreamResponse.body?.cancel(); } catch (e) {}
     return new Response(
-      JSON.stringify({ error: "Unsupported Media Type: Active HTML/SVG/JS documents cannot be proxied." }),
+      JSON.stringify({ error: "Unsupported Media Type: Active HTML/SVG/XML/JS documents cannot be proxied." }),
       {
         status: 415,
         headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
@@ -1089,9 +1685,23 @@ async function serveProxiedMedia(request, workerOrigin, targetUrl) {
     );
   }
 
-  // HLS Playlist Rewriter (handles 200 and 206 GET responses cleanly)
+  // HLS Playlist Rewriter (handles 200 and 206 GET responses cleanly; capped at 2MB to protect isolate RAM)
   if (request.method !== "HEAD" && isM3U8 && (upstreamResponse.status === 200 || upstreamResponse.status === 206)) {
+    const rawLen = Number(upstreamResponse.headers.get("Content-Length") || 0);
+    if (rawLen > 2 * 1024 * 1024) {
+      try { await upstreamResponse.body?.cancel(); } catch (e) {}
+      return new Response(JSON.stringify({ error: "HLS playlist exceeds 2MB safety cap." }), {
+        status: 413,
+        headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
+      });
+    }
     const originalText = await upstreamResponse.text();
+    if (originalText.length > 2 * 1024 * 1024) {
+      return new Response(JSON.stringify({ error: "HLS playlist exceeds 2MB safety cap." }), {
+        status: 413,
+        headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
+      });
+    }
     const lines = originalText.split(/\r?\n/);
     const rewritten = lines.map((line) => {
       const trimmed = line.trim();
@@ -1135,11 +1745,13 @@ async function serveProxiedMedia(request, workerOrigin, targetUrl) {
     });
   }
 
-  const responseHeaders = new Headers(upstreamResponse.headers);
-  responseHeaders.delete("Set-Cookie");
-  responseHeaders.delete("Set-Cookie2");
+  // Allowlist only safe media/caching headers from upstream (prevents upstream header smuggling)
+  const responseHeaders = new Headers();
+  for (const hName of ["Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"]) {
+    const hVal = upstreamResponse.headers.get(hName);
+    if (hVal) responseHeaders.set(hName, hVal);
+  }
   // Stream-Only enforcement: Remove attachment download triggers and enforce inline playback
-  responseHeaders.delete("Content-Disposition");
   responseHeaders.set("Content-Disposition", "inline");
   if (cleanCt) {
     responseHeaders.set("Content-Type", cleanCt);
@@ -1161,7 +1773,9 @@ async function serveProxiedMedia(request, workerOrigin, targetUrl) {
 
   const isSegment = finalUrl.includes("/segment") || /\.ts(\?|$)/i.test(finalUrl);
 
-  if (!responseHeaders.get("Content-Type") || contentType === "application/octet-stream") {
+  const isOkUpstream = upstreamResponse.status < 400;
+
+  if (isOkUpstream && (!responseHeaders.get("Content-Type") || contentType === "application/octet-stream")) {
     if (isThumbOrImage) {
       responseHeaders.set("Content-Type", "image/jpeg");
     } else if (isSegment) {
@@ -1173,11 +1787,13 @@ async function serveProxiedMedia(request, workerOrigin, targetUrl) {
     }
   }
 
-  const isCacheableStaticHost = /(^|\.)(catbox\.moe|archive\.org|r2\.dev|b-cdn\.net)$/i.test(
+  const isCacheableStaticHost = /(^|\.)(catbox\.moe|qu\.ax|uguu\.se|imgbasket\.com|archive\.org|r2\.dev|b-cdn\.net)$/i.test(
     (() => { try { return new URL(finalUrl).hostname; } catch (e) { return ""; } })()
   );
 
-  if (isThumbOrImage) {
+  if (!isOkUpstream) {
+    responseHeaders.set("Cache-Control", "no-cache, no-store, must-revalidate");
+  } else if (isThumbOrImage) {
     responseHeaders.set("Cache-Control", "public, max-age=3600");
   } else if (isCacheableStaticHost || isSegment) {
     responseHeaders.set("Accept-Ranges", "bytes");
@@ -1232,6 +1848,14 @@ function encodeCompactStartToken({ surl = "", dirPath = "", idx = 0, streamUrl =
       if (u.hostname === "litter.catbox.moe" && fname) {
         const lTok = `l_${toBase64Url(fname)}`;
         if (lTok.length <= 64) return lTok;
+      }
+      if (u.hostname === "qu.ax" && fname) {
+        const qTok = `q_${toBase64Url(fname)}`;
+        if (qTok.length <= 64) return qTok;
+      }
+      if ((u.hostname === "uguu.se" || u.hostname.endsWith(".uguu.se")) && fname) {
+        const gTok = `g_${toBase64Url(`${u.hostname}/${fname}`)}`;
+        if (gTok.length <= 64) return gTok;
       }
       const uTok = `u_${toBase64Url(streamUrl)}`;
       if (uTok.length <= 64) return uTok;
@@ -1305,15 +1929,16 @@ async function verifyTelegramInitData(initDataString, botToken) {
 
     const userRaw = params.get("user");
     const userObj = userRaw ? JSON.parse(userRaw) : null;
-    if (!userObj || !userObj.id) {
+    const uid = userObj?.id;
+    if (!userObj || typeof uid !== "number" || !Number.isSafeInteger(uid) || uid <= 0) {
       return { ok: false, reason: "missing_user" };
     }
     return {
       ok: true,
       user: {
-        id: userObj.id,
-        first_name: userObj.first_name || "",
-        username: userObj.username || "",
+        id: uid,
+        first_name: String(userObj.first_name || ""),
+        username: String(userObj.username || ""),
       },
     };
   } catch (e) {
@@ -1475,7 +2100,14 @@ export default {
       }
 
       const pathParam = url.searchParams.get("path") || "";
-      const fullInput = pathParam && !/path=/i.test(surl)
+      const isNonTeraBoxTarget =
+        Boolean(parsePlatformAlias(surl)) ||
+        isPixeldrainUrl(surl) ||
+        isCatboxAlbumUrl(surl) ||
+        isImgBasketUrl(surl) ||
+        isDiskWalaUrl(surl) ||
+        isDirectMediaUrl(surl);
+      const fullInput = pathParam && !/path=/i.test(surl) && !isNonTeraBoxTarget
         ? `https://1024tera.com/wap/share/filelist?surl=${encodeURIComponent(surl)}&path=${encodeURIComponent(pathParam)}`
         : surl;
       const bypassCache = url.searchParams.get("fresh") === "1";
@@ -1581,7 +2213,7 @@ export default {
         );
       } catch (err) {
         return new Response(
-          JSON.stringify({ verified: false, member: false, reason: "server_error", message: err.message }),
+          JSON.stringify({ verified: false, member: false, reason: "server_error", message: "Verification service error." }),
           { status: 500, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } }
         );
       }
@@ -1592,8 +2224,8 @@ export default {
       try {
         const webhookSecret = env.WEBHOOK_SECRET;
         if (webhookSecret) {
-          const secretHeader = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
-          if (secretHeader !== webhookSecret) {
+          const secretHeader = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
+          if (!timingSafeEqualHex(secretHeader, webhookSecret)) {
             return new Response("Unauthorized", { status: 401 });
           }
         }
@@ -1712,15 +2344,17 @@ export default {
         for (const candidateThumb of thumbCandidates) {
           if (published) break;
           try {
-            const { referer } = getContextualHeaders(candidateThumb);
+            const { referer, authHeader } = getContextualHeaders(candidateThumb, env);
+            const thumbHeaders = {
+              "User-Agent": DEFAULT_UA,
+              "Accept": "image/jpeg,image/png,image/*,*/*;q=0.8",
+            };
+            if (referer) thumbHeaders["Referer"] = referer;
+            if (authHeader) thumbHeaders["Authorization"] = authHeader;
             const imgResp = await fetchWithTimeout(
               candidateThumb,
               {
-                headers: {
-                  "User-Agent": DEFAULT_UA,
-                  "Referer": referer,
-                  "Accept": "image/jpeg,image/png,image/*,*/*;q=0.8",
-                },
+                headers: thumbHeaders,
               },
               8000
             );
@@ -1759,7 +2393,7 @@ export default {
 
         return new Response("OK", { status: 200 });
       } catch (err) {
-        return new Response(JSON.stringify({ error: err.message }), {
+        return new Response(JSON.stringify({ error: "Webhook processing error." }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
@@ -1801,10 +2435,10 @@ export default {
         if (customFn) streamParams.set("title", customFn);
         return Response.redirect(`${playerBase}/?${streamParams.toString()}`, 302);
       }
-      return await serveProxiedMedia(request, url.origin, targetUrl);
+      return await serveProxiedMedia(request, url.origin, targetUrl, env);
     } catch (err) {
       return new Response(
-        JSON.stringify({ error: "Gateway Stream Error", message: err.message }),
+        JSON.stringify({ error: "Gateway Stream Error", message: "Upstream media stream unavailable." }),
         {
           status: 502,
           headers: {

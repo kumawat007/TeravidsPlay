@@ -67,6 +67,11 @@ document.addEventListener('DOMContentLoaded', () => {
     'catbox.moe',
     'files.catbox.moe',
     'litter.catbox.moe',
+    'litterbox.catbox.moe',
+    'qu.ax',
+    'uguu.se',
+    'pixeldrain.com',
+    'imgbasket.com',
     'archive.org',
   ];
 
@@ -301,12 +306,18 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  function hostMatchesList(hostname, list) {
+    const host = String(hostname || '').toLowerCase().trim();
+    if (!host) return false;
+    return list.some((d) => host === d || host.endsWith('.' + d));
+  }
+
   function shouldProxyUrl(rawUrl) {
     if (!rawUrl || !rawUrl.startsWith('http')) return false;
     if (rawUrl.startsWith(WORKER_BASE)) return false;
     try {
       const host = new URL(rawUrl).hostname.toLowerCase();
-      return PROXY_REQUIRED_HOSTS.some((d) => host === d || host.endsWith('.' + d));
+      return hostMatchesList(host, PROXY_REQUIRED_HOSTS);
     } catch (e) {
       return false;
     }
@@ -320,6 +331,25 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function normalizeSurlToken(rawVal) {
     if (!rawVal) return '';
+    try {
+      if (/^https?:\/\//i.test(rawVal)) {
+        const u = new URL(rawVal);
+        const host = (u.hostname || '').toLowerCase();
+        if (hostMatchesList(host, ['catbox.moe'])) {
+          const mCb = u.pathname.match(/^\/c\/([a-zA-Z0-9]{4,16})\/?$/);
+          if (mCb) return `cb_${mCb[1]}`;
+        }
+        if (hostMatchesList(host, ['pixeldrain.com'])) {
+          const mPdFile = u.pathname.match(/^\/(?:u|api\/file)\/([a-zA-Z0-9_-]{4,24})\/?$/);
+          if (mPdFile) return `pd_${mPdFile[1]}`;
+          const mPdList = u.pathname.match(/^\/(?:l|api\/list)\/([a-zA-Z0-9_-]{4,24})\/?$/);
+          if (mPdList) return `pl_${mPdList[1]}`;
+        }
+        if (hostMatchesList(host, ['imgbasket.com', 'qu.ax', 'uguu.se'])) {
+          return '';
+        }
+      }
+    } catch (e) {}
     const mPath = rawVal.match(/\/(?:s|v)\/([a-zA-Z0-9_-]+)/);
     if (mPath) return mPath[1];
     const mDw = rawVal.match(/\/(?:app|share|d|f)\/([a-fA-F0-9]{24})/i);
@@ -375,6 +405,13 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       if (tok.startsWith('c_')) return { stream: `https://files.catbox.moe/${fromBase64Url(tok.slice(2)).replace(/^\/+/, '')}` };
       if (tok.startsWith('l_')) return { stream: `https://litter.catbox.moe/${fromBase64Url(tok.slice(2)).replace(/^\/+/, '')}` };
+      if (tok.startsWith('q_')) return { stream: `https://qu.ax/${fromBase64Url(tok.slice(2)).replace(/^\/+/, '')}` };
+      if (tok.startsWith('g_')) {
+        const decG = fromBase64Url(tok.slice(2)).replace(/^\/+/, '');
+        if (/^(?:[a-z0-9-]+\.)?uguu\.se\/[^\s<>'"]+$/i.test(decG)) {
+          return { stream: `https://${decG}` };
+        }
+      }
       if (tok.startsWith('u_')) {
         const decoded = fromBase64Url(tok.slice(2));
         if (isSafeHttpUrl(decoded)) return { stream: decoded };
@@ -410,6 +447,14 @@ document.addEventListener('DOMContentLoaded', () => {
         if (u.hostname === 'litter.catbox.moe' && fname) {
           const lTok = `l_${toBase64Url(fname)}`;
           if (lTok.length <= 64) return lTok;
+        }
+        if (u.hostname === 'qu.ax' && fname) {
+          const qTok = `q_${toBase64Url(fname)}`;
+          if (qTok.length <= 64) return qTok;
+        }
+        if (hostMatchesList(u.hostname, ['uguu.se']) && fname) {
+          const gTok = `g_${toBase64Url(`${u.hostname}/${fname}`)}`;
+          if (gTok.length <= 64) return gTok;
         }
         const uTok = `u_${toBase64Url(stream)}`;
         if (uTok.length <= 64) return uTok;
@@ -844,8 +889,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function normalizeUserPastedLink(rawInput) {
     let val = String(rawInput || '').trim();
-    if (!val) return { error: 'Please paste a cloud video URL (e.g., https://terabox.com/s/... or https://files.catbox.moe/...).' };
-    if (/^[a-zA-Z0-9_-]{12,50}$/.test(val)) {
+    if (!val) return { error: 'Please paste a cloud video URL (e.g., TeraBox, Pixeldrain, Qu.ax, Catbox.moe, or direct .mp4).' };
+    if (/^(?:(?:cb|pd|pl)_[a-zA-Z0-9_-]{4,24}|[a-zA-Z0-9_-]{12,50})$/.test(val)) {
       return { playerUrl: `${window.location.origin}/?v=${encodeURIComponent(val)}` };
     }
     if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(val) && /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\//.test(val)) {
@@ -858,7 +903,11 @@ document.addEventListener('DOMContentLoaded', () => {
       const parsed = new URL(val);
       const token = normalizeSurlToken(val);
       const isDirectFile = /\.(mp4|m3u8|webm|mov|m4v|mkv)(\?|$)/i.test(parsed.pathname);
-      if (isDirectFile && !parsed.hostname.includes('terabox') && !parsed.hostname.includes('diskwala')) {
+      const isResolverHost = hostMatchesList(parsed.hostname, [
+        'terabox.com', 'terabox.app', 'teraboxapp.com', '1024tera.com', '1024terabox.com',
+        'diskwala.com', 'pixeldrain.com',
+      ]);
+      if (isDirectFile && !isResolverHost) {
         return { playerUrl: `${window.location.origin}/?stream=${encodeURIComponent(val)}` };
       }
       if (token) {
@@ -875,14 +924,22 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function setPasteFormError(msg) {
     if (!videoLinkInput || !pasteLinkError) return;
+    const errorId = pasteLinkError.id || 'pasteLinkError';
+    const baseDesc = (videoLinkInput.getAttribute('aria-describedby') || '')
+      .split(/\s+/)
+      .filter((id) => id && id !== errorId);
     if (msg) {
       videoLinkInput.setAttribute('aria-invalid', 'true');
       videoLinkInput.setCustomValidity(msg);
+      baseDesc.push(errorId);
+      videoLinkInput.setAttribute('aria-describedby', baseDesc.join(' '));
       pasteLinkError.textContent = msg;
       pasteLinkError.hidden = false;
     } else {
-      videoLinkInput.removeAttribute('aria-invalid');
+      videoLinkInput.setAttribute('aria-invalid', 'false');
       videoLinkInput.setCustomValidity('');
+      if (baseDesc.length) videoLinkInput.setAttribute('aria-describedby', baseDesc.join(' '));
+      else videoLinkInput.removeAttribute('aria-describedby');
       pasteLinkError.textContent = '';
       pasteLinkError.hidden = true;
     }
@@ -890,6 +947,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   if (pasteStreamForm && videoLinkInput) {
     let wasEdited = false;
+    videoLinkInput.setAttribute('aria-invalid', 'false');
     videoLinkInput.addEventListener('input', () => {
       wasEdited = true;
       setPasteFormError('');
@@ -1975,6 +2033,10 @@ document.addEventListener('DOMContentLoaded', () => {
     'catbox.moe',
     'files.catbox.moe',
     'litter.catbox.moe',
+    'litterbox.catbox.moe',
+    'qu.ax',
+    'uguu.se',
+    'imgbasket.com',
     'archive.org',
     'r2.dev',
     'b-cdn.net',
@@ -2577,9 +2639,14 @@ document.addEventListener('DOMContentLoaded', () => {
           setVideoPoster(pm.thumbnailUrl);
         }
         syncChannelLink();
+        const isPixeldrain = data.platform === 'pixeldrain';
         showError(
-          'DiskWala Auth Required',
-          'DiskWala restricts web streaming unless authenticated DiskWala API credentials are configured on the server.'
+          isPixeldrain ? 'Pixeldrain Rate Limit / Auth Required' : 'DiskWala Auth Required',
+          data.message || (
+            isPixeldrain
+              ? 'Pixeldrain free hotlink/rate limit reached for this file. Configure PIXELDRAIN_API_KEY or try Qu.ax / Catbox.moe / TeraBox.'
+              : 'DiskWala restricts web streaming unless authenticated DiskWala API credentials are configured on the server.'
+          )
         );
         return;
       }

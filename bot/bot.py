@@ -79,6 +79,7 @@ from terabox_extractor import (
     is_terabox_url,
     extract_all_urls,
     is_direct_video_url,
+    is_public_ip_host,
     extract_all_direct_video_urls,
     format_bytes,
 )
@@ -165,17 +166,34 @@ def extract_title_hint_from_message(message: types.Message, urls: List[str]) -> 
 
 
 def _referer_for_url(target_url: str) -> str:
-    lower = (target_url or "").lower()
-    if any(h in lower for h in ("replit.dev", "replit.app", "repl.co", "iteraplay", "qzz.io")):
+    try:
+        host = (urllib.parse.urlparse(target_url or "").hostname or "").lower()
+    except Exception:
+        host = ""
+    if not host:
+        return "https://www.terabox.com/"
+    if any(host == h or host.endswith("." + h) for h in ("replit.dev", "replit.app", "repl.co", "iteraplay.in", "iteraplay.com", "qzz.io")):
         return "https://iteraplay.in/"
-    if "1024terabox.com" in lower:
+    if host == "1024terabox.com" or host.endswith(".1024terabox.com"):
         return "https://1024terabox.com/"
-    if "1024tera.com" in lower:
+    if host == "1024tera.com" or host.endswith(".1024tera.com"):
         return "https://www.1024tera.com/"
-    if "terabox.app" in lower:
+    if host == "terabox.app" or host.endswith(".terabox.app"):
         return "https://www.terabox.app/"
-    if "diskwala.com" in lower:
+    if host == "diskwala.com" or host.endswith(".diskwala.com"):
         return "https://www.diskwala.com/"
+    if host == "catbox.moe" or host.endswith(".catbox.moe"):
+        return "https://catbox.moe/"
+    if host == "qu.ax" or host.endswith(".qu.ax"):
+        return "https://qu.ax/"
+    if host == "uguu.se" or host.endswith(".uguu.se"):
+        return "https://uguu.se/"
+    if host == "imgbasket.com" or host.endswith(".imgbasket.com"):
+        return "https://imgbasket.com/"
+    if host == "archive.org" or host.endswith(".archive.org"):
+        return "https://archive.org/"
+    if host == "pixeldrain.com" or host.endswith(".pixeldrain.com"):
+        return ""
     return "https://www.terabox.com/"
 
 
@@ -223,18 +241,32 @@ def _normalize_photo_bytes(raw_bytes: bytes, content_type: str = "") -> Optional
     return None
 
 
-def _build_proxy_first_attempts(target_url: str, timeout: int, accept: str) -> List[Tuple[str, Dict[str, str], int]]:
-    lower = (target_url or "").lower()
-    proxy_first_hosts = (
-        "replit.dev", "replit.app", "repl.co", "iteraplay", "qzz.io",
-        "1024terabox", "1024tera", "terabox", "dm-data", "diskwala", "bdydns", "baidupcs",
-        "catbox", "archive.org", "r2.dev", "b-cdn.net", "cloudflarestorage",
+def _host_needs_worker_first(target_url: str) -> bool:
+    try:
+        host = (urllib.parse.urlparse(target_url or "").hostname or "").lower()
+    except Exception:
+        return False
+    if not host:
+        return False
+    proxy_first_suffixes = (
+        "replit.dev", "replit.app", "repl.co", "iteraplay.in", "iteraplay.com", "qzz.io",
+        "1024terabox.com", "1024terabox.co", "1024tera.com", "1024tera.co", "terabox.com",
+        "terabox.app", "teraboxapp.com", "teraboxcdn.com", "diskwala.com", "bdydns.com", "baidupcs.com",
+        "catbox.moe", "qu.ax", "uguu.se", "pixeldrain.com", "imgbasket.com", "archive.org",
+        "r2.dev", "b-cdn.net", "cloudflarestorage.com",
     )
-    use_worker_first = any(h in lower for h in proxy_first_hosts)
+    return any(host == s or host.endswith("." + s) for s in proxy_first_suffixes)
+
+
+def _build_proxy_first_attempts(target_url: str, timeout: int, accept: str) -> List[Tuple[str, Dict[str, str], int]]:
+    use_worker_first = _host_needs_worker_first(target_url)
     attempts: List[Tuple[str, Dict[str, str], int]] = []
+    ref = _referer_for_url(target_url)
+    direct_hdrs = {"User-Agent": DEFAULT_UA, "Accept": accept}
+    if ref:
+        direct_hdrs["Referer"] = ref
     if extractor.worker_url and not target_url.startswith(extractor.worker_url):
         proxied = f"{extractor.worker_url}/?url={urllib.parse.quote(target_url, safe='')}"
-        direct_hdrs = {"User-Agent": DEFAULT_UA, "Referer": _referer_for_url(target_url), "Accept": accept}
         proxy_hdrs = {"User-Agent": DEFAULT_UA, "Accept": accept}
         if use_worker_first:
             attempts.append((proxied, proxy_hdrs, timeout))
@@ -243,7 +275,7 @@ def _build_proxy_first_attempts(target_url: str, timeout: int, accept: str) -> L
             attempts.append((target_url, direct_hdrs, min(timeout, 6)))
             attempts.append((proxied, proxy_hdrs, timeout))
     else:
-        attempts.append((target_url, {"User-Agent": DEFAULT_UA, "Referer": _referer_for_url(target_url), "Accept": accept}, timeout))
+        attempts.append((target_url, direct_hdrs, timeout))
     return attempts
 
 
@@ -289,21 +321,22 @@ def extract_video_frame_bytes(stream_url: str, hls_url: str = "") -> Optional[io
     media_url = stream_url or hls_url
     if not media_url or not media_url.startswith("http"):
         return None
+    parsed_media = urllib.parse.urlparse(media_url)
+    media_host = (parsed_media.hostname or "").lower()
+    if parsed_media.scheme not in ("http", "https") or not media_host or not is_public_ip_host(media_host):
+        return None
     ffmpeg_exe = _get_ffmpeg_exe()
     if not ffmpeg_exe:
         return None
 
-    lower = media_url.lower()
-    use_proxy = bool(extractor.worker_url) and any(
-        h in lower for h in ("catbox", "replit.dev", "replit.app", "iteraplay", "qzz.io", "1024tera", "terabox", "archive.org")
-    ) and not media_url.startswith(extractor.worker_url)
+    use_proxy = bool(extractor.worker_url) and _host_needs_worker_first(media_url) and not media_url.startswith(extractor.worker_url)
     target_urls = []
     if use_proxy:
         target_urls.append(f"{extractor.worker_url}/?url={urllib.parse.quote(media_url, safe='')}")
     target_urls.append(media_url)
 
     for cand_url in target_urls:
-        ref_header = f"Referer: {_referer_for_url(cand_url)}\r\n"
+        ref = _referer_for_url(cand_url)
         for seek_sec in ("3", "0"):
             try:
                 cmd = [
@@ -311,7 +344,10 @@ def extract_video_frame_bytes(stream_url: str, hls_url: str = "") -> Optional[io
                     "-hide_banner",
                     "-loglevel", "error",
                     "-user_agent", DEFAULT_UA,
-                    "-headers", ref_header,
+                ]
+                if ref:
+                    cmd.extend(["-headers", f"Referer: {ref}\r\n"])
+                cmd.extend([
                     "-ss", seek_sec,
                     "-i", cand_url,
                     "-frames:v", "1",
@@ -320,7 +356,7 @@ def extract_video_frame_bytes(stream_url: str, hls_url: str = "") -> Optional[io
                     "-vcodec", "mjpeg",
                     "-q:v", "3",
                     "pipe:1",
-                ]
+                ])
                 proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=12)
                 if proc.returncode == 0 and proc.stdout and len(proc.stdout) > 500:
                     bio = _normalize_photo_bytes(proc.stdout, "image/jpeg")
@@ -376,6 +412,14 @@ def encode_compact_start_token(
                 tok = f"l_{_b64url_encode(fname)}"
                 if len(tok) <= 64:
                     return tok
+            if u.hostname == "qu.ax" and fname:
+                tok = f"q_{_b64url_encode(fname)}"
+                if len(tok) <= 64:
+                    return tok
+            if u.hostname and (u.hostname == "uguu.se" or u.hostname.endswith(".uguu.se")) and fname:
+                tok = f"g_{_b64url_encode(f'{u.hostname}/{fname}')}"
+                if len(tok) <= 64:
+                    return tok
             tok = f"u_{_b64url_encode(stream_url)}"
             if len(tok) <= 64:
                 return tok
@@ -410,6 +454,12 @@ def decode_compact_start_token(payload: str) -> Dict[str, Any]:
             return {"stream_url": f"https://files.catbox.moe/{_b64url_decode(tok[2:]).lstrip('/')}"}
         if tok.startswith("l_"):
             return {"stream_url": f"https://litter.catbox.moe/{_b64url_decode(tok[2:]).lstrip('/')}"}
+        if tok.startswith("q_"):
+            return {"stream_url": f"https://qu.ax/{_b64url_decode(tok[2:]).lstrip('/')}"}
+        if tok.startswith("g_"):
+            dec_g = _b64url_decode(tok[2:]).lstrip("/")
+            if re.fullmatch(r"(?:[a-z0-9-]+\.)?uguu\.se/[^\s<>\"']+", dec_g, re.I):
+                return {"stream_url": f"https://{dec_g}"}
         if tok.startswith("u_"):
             u = _b64url_decode(tok[2:])
             if u.startswith("https://"):
@@ -660,7 +710,7 @@ def publish_resolved_bundle(chat_id, data: Dict[str, Any], title_hint: str = "")
     if total == 1:
         vid = videos[0]
         raw_title = vid.get("title") or ""
-        title = raw_title if raw_title not in ("TeraBox Video", "TeraBox Video Stream") else (title_hint or raw_title or "TeraBox Video")
+        title = raw_title if raw_title not in ("TeraBox Video", "TeraBox Video Stream", "Cloud HD Stream", "Full HD Cloud Stream") else (title_hint or raw_title or "TeraBox Video")
         size = vid.get("size_formatted", "")
         quality = vid.get("quality", "HD")
         stream_url = vid.get("stream_url") or vid.get("hls_url") or ""
@@ -794,7 +844,8 @@ def handle_channel_post(message: types.Message):
 
         data = extractor.get_video_stream(raw_url)
         if data.get("requires_auth_api"):
-            logger.warning(f"Skipping DiskWala channel post (requires authenticated API): {data.get('message')}")
+            plat = str(data.get("platform") or "restricted")
+            logger.warning(f"Skipping {plat} channel post (requires API auth/limit): {data.get('message')}")
             continue
 
         videos = data.get("videos") or []
@@ -1004,7 +1055,8 @@ def handle_start(message: types.Message):
         "📢 <b>Welcome to TeravidsPlay Bot!</b>\n\n"
         "Watch exclusive Full HD 1080p streams inside our official <b>Telegram Mini App</b> or post links in <b>@teravidsplayer</b>.\n\n"
         "<b>Features:</b>\n"
-        "• Supports single videos AND multi-video folder playlists.\n"
+        "• Supports TeraBox, Pixeldrain, ImgBasket, Qu.ax, Catbox/Litterbox, Uguu &amp; direct MP4/HLS.\n"
+        "• Supports single videos AND multi-video folders/albums.\n"
         "• Long-press 2X & 4X speed controls.\n"
         "• Web Audio API 300% volume booster.\n"
         "• Double-tap 10s seek & Auto-resume.\n"
@@ -1061,8 +1113,13 @@ def handle_private_post(message: types.Message):
         if message.chat.type == "private":
             hint_text = (
                 "👋 <b>Welcome to TeravidsPlay!</b>\n\n"
-                "Please send a valid <b>TeraBox link</b> or direct <code>.mp4 / .m3u8</code> link (e.g. <code>files.catbox.moe</code>, Cloudflare R2) to stream in Full HD.\n\n"
-                "📢 Explore trending releases on <b>@teravidsplayer</b>!"
+                "Send any supported video link to stream ad-free in Full HD:\n"
+                "• <b>TeraBox</b> (videos &amp; folders)\n"
+                "• <b>Pixeldrain</b> &amp; <b>ImgBasket</b> (up to 20 GB videos &amp; albums)\n"
+                "• <b>Qu.ax</b> &amp; <b>Uguu.se</b> direct links\n"
+                "• <b>Catbox.moe</b> (files &amp; <code>/c/</code> albums) &amp; <b>Litterbox</b>\n"
+                "• Any direct public <code>.mp4 / .m3u8</code> link\n\n"
+                "📢 Explore releases on <b>@teravidsplayer</b>!"
             )
             _reply_or_send(message, hint_text, parse_mode="HTML")
         return
@@ -1098,18 +1155,28 @@ def handle_private_post(message: types.Message):
 
             data = extractor.get_video_stream(raw_url)
 
-            # Handle DiskWala cleanly without redirecting externally
+            # Handle auth/rate-limited hosts cleanly without redirecting externally
             if data.get("requires_auth_api"):
-                dw_size = html.escape(str(data.get("size_formatted") or "Unknown"))
-                dw_title = html.escape(str(data.get("title") or "DiskWala Video"))
-                _reply_or_send(
-                    message,
-                    f"⚠️ <b>{dw_title} ({dw_size})</b>\n\n"
-                    "DiskWala links are locked to the DiskWala mobile app and require paid/authenticated "
-                    "DiskWala API credentials (<code>DISKWALA_API_URL</code>).\n\n"
-                    "💡 Send any TeraBox link instead to watch directly inside <b>TeravidsPlay</b>!",
-                    parse_mode="HTML",
-                )
+                rm_size = html.escape(str(data.get("size_formatted") or "Unknown"))
+                rm_title = html.escape(str(data.get("title") or "Cloud Video"))
+                if data.get("platform") == "pixeldrain":
+                    safe_msg = html.escape(str(data.get("message") or "Pixeldrain free hotlink/rate limit reached."))
+                    _reply_or_send(
+                        message,
+                        f"⚠️ <b>{rm_title} ({rm_size})</b>\n\n"
+                        f"{safe_msg}\n\n"
+                        "💡 Tip: Use <code>qu.ax</code>, <code>catbox.moe</code>, <code>litterbox</code>, or TeraBox links for zero-limit streaming!",
+                        parse_mode="HTML",
+                    )
+                else:
+                    _reply_or_send(
+                        message,
+                        f"⚠️ <b>{rm_title} ({rm_size})</b>\n\n"
+                        "DiskWala links are locked to the DiskWala mobile app and require paid/authenticated "
+                        "DiskWala API credentials (<code>DISKWALA_API_URL</code>).\n\n"
+                        "💡 Send any TeraBox, Pixeldrain, Qu.ax, or Catbox link instead to watch directly inside <b>TeravidsPlay</b>!",
+                        parse_mode="HTML",
+                    )
                 continue
 
             if not data.get("success") or (not data.get("videos") and data.get("metadata_only")):
@@ -1176,13 +1243,14 @@ def verify_telegram_init_data(init_data_str: str) -> Tuple[bool, Optional[Dict[s
             return False, None, "invalid_signature"
 
         user_obj = json.loads(user_raw) if user_raw else None
-        if not isinstance(user_obj, dict) or not user_obj.get("id"):
+        uid = user_obj.get("id") if isinstance(user_obj, dict) else None
+        if not isinstance(uid, int) or isinstance(uid, bool) or uid <= 0:
             return False, None, "missing_user"
 
         return True, {
-            "id": user_obj["id"],
-            "first_name": user_obj.get("first_name", ""),
-            "username": user_obj.get("username", ""),
+            "id": uid,
+            "first_name": str(user_obj.get("first_name") or ""),
+            "username": str(user_obj.get("username") or ""),
         }, ""
     except Exception:
         return False, None, "verification_error"
@@ -1240,12 +1308,12 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                 "channel": target_chan,
                 "user": user_data,
             }).encode("utf-8"))
-        except Exception as e:
+        except Exception:
             self._send_json_bytes(500, json.dumps({
                 "verified": False,
                 "member": False,
                 "reason": "server_error",
-                "message": str(e),
+                "message": "Verification service error.",
             }).encode("utf-8"))
 
     def do_GET(self):

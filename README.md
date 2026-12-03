@@ -17,6 +17,7 @@
 
 ### ✨ Features
 - 🚀 **Telegram Mini App Player:** Full HD 1080p, zero ads, stream-only privacy, 4X turbo speed & 300% audio boost.
+- 🌐 **Multi-Platform Link Streaming:** Supports **TeraBox** (videos & folders), **Pixeldrain** (`/u/` files & `/l/` albums), **ImgBasket** (up to 20 GB videos & pages), **Qu.ax**, **Catbox.moe** (files & `/c/` albums), **Litterbox**, **Uguu.se**, and direct `.mp4` / `.m3u8` URLs.
 - 🤖 **24/7 Channel Bot:** Auto-extracts real video names, sizes, thumbnails & video frames with verified `@teravidsplayer` Mini App lock.
 - ⚡ **Edge Proxy & Verifier:** Cloudflare Worker handles HTTP 206 byte-ranges, HLS playlists, ISP-block bypass & cryptographic Telegram `initData` verification.
 

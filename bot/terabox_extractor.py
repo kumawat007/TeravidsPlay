@@ -10,6 +10,9 @@ Features:
 
 import os
 import re
+import html
+import base64
+import socket
 import time
 import logging
 import urllib.parse
@@ -85,6 +88,11 @@ ALLOWED_TERABOX_HOSTS = {
     "catbox.moe",
     "files.catbox.moe",
     "litter.catbox.moe",
+    "litterbox.catbox.moe",
+    "qu.ax",
+    "uguu.se",
+    "pixeldrain.com",
+    "imgbasket.com",
     "archive.org",
     "r2.dev",
     "b-cdn.net",
@@ -126,6 +134,16 @@ def _host_matches(host: str, domain_set: set) -> bool:
     return any(host == allowed or host.endswith("." + allowed) for allowed in domain_set)
 
 
+def _has_safe_url_credentials_and_port(parsed: urllib.parse.ParseResult, allowed_ports: Tuple[int, ...]) -> bool:
+    if parsed.username or parsed.password:
+        return False
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    return port is None or port in allowed_ports
+
+
 def is_safe_hostname(host: str) -> bool:
     """
     SSRF Protection: Strictly validates that the host is NOT a private/loopback/cloud metadata IP,
@@ -145,12 +163,14 @@ def is_safe_hostname(host: str) -> bool:
 
 
 def is_terabox_url(text: str) -> bool:
-    """Strictly checks if URL hostname belongs to recognized TeraBox/DiskWala domain or shortener."""
+    """Strictly checks if URL hostname belongs to recognized TeraBox/DiskWala/media domain or shortener."""
     if not text:
         return False
     try:
         parsed = urllib.parse.urlparse(text)
         if parsed.scheme not in ("http", "https"):
+            return False
+        if not _has_safe_url_credentials_and_port(parsed, (80, 443)):
             return False
         host = (parsed.hostname or "").lower()
         return is_safe_hostname(host)
@@ -176,6 +196,71 @@ def parse_diskwala_id(url_str: str) -> Optional[str]:
         return m.group(1)
     m2 = re.search(r"\b([a-fA-F0-9]{24})\b", url_str)
     return m2.group(1) if m2 else None
+
+
+def parse_platform_alias(raw_input: str) -> Optional[str]:
+    s = (raw_input or "").strip()
+    m_cb = re.fullmatch(r"cb_([A-Za-z0-9]{4,16})", s)
+    if m_cb:
+        return f"https://catbox.moe/c/{m_cb.group(1)}"
+    m_pd = re.fullmatch(r"pd_([A-Za-z0-9]{4,24})", s)
+    if m_pd:
+        return f"https://pixeldrain.com/u/{m_pd.group(1)}"
+    m_pl = re.fullmatch(r"pl_([A-Za-z0-9]{4,24})", s)
+    if m_pl:
+        return f"https://pixeldrain.com/l/{m_pl.group(1)}"
+    return None
+
+
+def parse_catbox_album_id(url_str: str) -> Optional[str]:
+    if not url_str:
+        return None
+    try:
+        parsed = urllib.parse.urlparse(url_str.strip())
+        host = (parsed.hostname or "").lower()
+        if not _host_matches(host, {"catbox.moe"}):
+            return None
+        m = re.match(r"^/c/([A-Za-z0-9]{4,16})/?$", parsed.path or "")
+        return m.group(1) if m else None
+    except Exception:
+        return None
+
+
+def is_catbox_album_url(url_str: str) -> bool:
+    return bool(parse_catbox_album_id(url_str))
+
+
+def parse_pixeldrain_target(url_str: str) -> Optional[Tuple[str, str]]:
+    if not url_str:
+        return None
+    try:
+        parsed = urllib.parse.urlparse(url_str.strip())
+        host = (parsed.hostname or "").lower()
+        if not _host_matches(host, {"pixeldrain.com"}):
+            return None
+        m_file = re.match(r"^/(?:u|api/file)/([A-Za-z0-9_-]{4,24})/?$", parsed.path or "")
+        if m_file:
+            return ("file", m_file.group(1))
+        m_list = re.match(r"^/(?:l|api/list)/([A-Za-z0-9_-]{4,24})/?$", parsed.path or "")
+        if m_list:
+            return ("list", m_list.group(1))
+        return None
+    except Exception:
+        return None
+
+
+def is_pixeldrain_url(url_str: str) -> bool:
+    return bool(parse_pixeldrain_target(url_str))
+
+
+def is_imgbasket_url(url_str: str) -> bool:
+    if not url_str:
+        return False
+    try:
+        host = (urllib.parse.urlparse(url_str.strip()).hostname or "").lower()
+        return _host_matches(host, {"imgbasket.com"})
+    except Exception:
+        return False
 
 
 def extract_share_path(share_url: str) -> str:
@@ -226,6 +311,25 @@ def extract_all_urls(text: str) -> List[str]:
 DIRECT_STREAM_EXTENSIONS = (".mp4", ".m3u8", ".webm", ".mov", ".m4v", ".mkv")
 
 
+def is_public_ip_host(host: str) -> bool:
+    """Checks DNS resolution when available to block private/loopback/metadata DNS-rebinding targets."""
+    if not host:
+        return False
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return True
+    for info in infos:
+        addr = info[4][0].split("%", 1)[0]
+        try:
+            ip_obj = ipaddress.ip_address(addr)
+            if not ip_obj.is_global:
+                return False
+        except ValueError:
+            return False
+    return True
+
+
 def is_direct_video_url(url_str: str) -> bool:
     """Validates a public HTTPS direct MP4/HLS video URL while blocking loopback/private/local hosts."""
     if not url_str:
@@ -234,8 +338,17 @@ def is_direct_video_url(url_str: str) -> bool:
         parsed = urllib.parse.urlparse(url_str.strip())
         if parsed.scheme != "https":
             return False
+        if not _has_safe_url_credentials_and_port(parsed, (443,)):
+            return False
         host = (parsed.hostname or "").lower().strip()
-        if not host or "." not in host or host in ("localhost", "localhost.localdomain") or host.endswith((".local", ".internal")):
+        if (
+            not host
+            or "." not in host
+            or host in ("localhost", "localhost.localdomain")
+            or host.endswith((".local", ".internal", ".nip.io", ".sslip.io", ".xip.io", ".localtest.me", ".lvh.me"))
+        ):
+            return False
+        if re.fullmatch(r"(?:0x[0-9a-f]+|0\d+|\d+)(?:\.(?:0x[0-9a-f]+|0\d+|\d+))*", host):
             return False
         try:
             ipaddress.ip_address(host)
@@ -392,6 +505,7 @@ class TeraBoxExtractor:
         self.worker_url = (worker_url or os.getenv("WORKER_URL", "https://teravidsplay.proxyking.workers.dev")).rstrip("/")
         self.diskwala_api_url = os.getenv("DISKWALA_API_URL", "").strip()
         self.diskwala_api_key = os.getenv("DISKWALA_API_KEY", "").strip()
+        self.pixeldrain_api_key = os.getenv("PIXELDRAIN_API_KEY", "").strip()
         self.session = requests.Session()
         self.session.headers.update(DEFAULT_HEADERS)
         self.last_diagnostics: List[str] = []
@@ -428,8 +542,22 @@ class TeraBoxExtractor:
         return current
 
     def parse_surl(self, share_url: str) -> Optional[str]:
-        """Extracts the shorturl token from any TeraBox or TeravidsPlay URL pattern."""
+        """Extracts the shorturl or canonical platform token from any supported URL pattern."""
         try:
+            if parse_platform_alias(share_url):
+                return share_url.strip()
+            album_id = parse_catbox_album_id(share_url)
+            if album_id:
+                return f"cb_{album_id}"
+            pd_target = parse_pixeldrain_target(share_url)
+            if pd_target:
+                kind, pid = pd_target
+                return f"{'pl' if kind == 'list' else 'pd'}_{pid}"
+            if is_diskwala_url(share_url):
+                return parse_diskwala_id(share_url)
+            if is_imgbasket_url(share_url):
+                return None
+
             parsed = urllib.parse.urlparse(share_url)
             query = urllib.parse.parse_qs(parsed.query)
 
@@ -545,6 +673,386 @@ class TeraBoxExtractor:
             "message": "DiskWala video could not be extracted without authenticated API access.",
         }
 
+    def _safe_get_stream(self, start_url: str, headers: Dict[str, str], timeout: int = 8, max_hops: int = 4) -> requests.Response:
+        """Performs GET with strict redirect allowlist + public-IP checks to prevent redirect-based SSRF."""
+        current = start_url
+        for _ in range(max_hops + 1):
+            parsed = urllib.parse.urlparse(current)
+            host = (parsed.hostname or "").lower()
+            if not is_terabox_url(current) or not is_public_ip_host(host):
+                raise ValueError("Blocked unsafe or unauthorized redirect target")
+            r = requests.get(current, headers=headers, allow_redirects=False, stream=True, timeout=timeout)
+            if r.status_code in (301, 302, 303, 307, 308):
+                loc = r.headers.get("Location")
+                r.close()
+                if not loc:
+                    return r
+                next_url = urllib.parse.urljoin(current, loc)
+                next_parsed = urllib.parse.urlparse(next_url)
+                next_host = (next_parsed.hostname or "").lower()
+                if not is_terabox_url(next_url) or not is_public_ip_host(next_host):
+                    raise ValueError("Blocked unauthorized redirect destination")
+                current = next_url
+                continue
+            return r
+        raise ValueError("Too many redirects")
+
+    def resolve_catbox_album(self, url_str: str) -> Dict[str, Any]:
+        """Resolves Catbox.moe /c/<album_id> albums into playable multi-video playlists."""
+        album_id = parse_catbox_album_id(url_str)
+        if not album_id:
+            return {"success": False, "platform": "catbox-album", "message": "Invalid Catbox album ID."}
+
+        album_url = f"https://catbox.moe/c/{album_id}"
+        try:
+            with self._safe_get_stream(
+                album_url,
+                headers={**DEFAULT_HEADERS, "Referer": "https://catbox.moe/", "Accept": "text/html,*/*"},
+                timeout=8,
+            ) as r:
+                if r.status_code != 200:
+                    return {
+                        "success": False,
+                        "platform": "catbox-album",
+                        "surl": f"cb_{album_id}",
+                        "message": "Catbox album not found." if r.status_code == 404 else f"Catbox album returned HTTP {r.status_code}.",
+                    }
+                chunks = []
+                total_read = 0
+                for chunk in r.iter_content(chunk_size=16384):
+                    if not chunk:
+                        continue
+                    chunks.append(chunk)
+                    total_read += len(chunk)
+                    if total_read >= 512000:
+                        break
+                body = (
+                    b"".join(chunks).decode(r.encoding or "utf-8", errors="replace")[:512000]
+                    if chunks
+                    else (r.text[:512000] if isinstance(getattr(r, "text", None), str) else "")
+                )
+            title_m = re.search(r"<title[^>]*>([^<]+)</title>", body, re.I)
+            album_title = html.unescape(title_m.group(1)).strip() if title_m else ""
+            album_title = re.sub(r"\s*[-|]\s*Catbox(?:\.moe)?\s*$", "", album_title, flags=re.I).strip()
+            if not album_title or re.match(r"^catbox", album_title, re.I):
+                h1_m = re.search(r"<h1[^>]*>([^<]+)</h1>", body, re.I)
+                if h1_m:
+                    album_title = html.unescape(h1_m.group(1)).strip()
+
+            seen = set()
+            video_urls: List[str] = []
+            for raw_u in re.findall(r"https?://files\.catbox\.moe/[a-zA-Z0-9._-]+", body, re.I):
+                norm_u = re.sub(r"^http://", "https://", raw_u, flags=re.I)
+                if norm_u not in seen and norm_u.lower().endswith(VIDEO_EXTENSIONS):
+                    seen.add(norm_u)
+                    video_urls.append(norm_u)
+
+            if not video_urls:
+                return {
+                    "success": False,
+                    "platform": "catbox-album",
+                    "surl": f"cb_{album_id}",
+                    "message": "No playable video files found in this Catbox album.",
+                }
+
+            videos: List[Dict[str, Any]] = []
+            for idx, fu in enumerate(video_urls):
+                fname = urllib.parse.unquote(fu.rsplit("/", 1)[-1] or f"Video_{idx + 1}.mp4")
+                clean_name = re.sub(r"\.[a-z0-9]{2,5}$", "", fname, flags=re.I).replace("_", " ").replace("-", " ").strip()
+                videos.append({
+                    "success": True,
+                    "file_id": fname,
+                    "title": album_title if (album_title and len(video_urls) == 1) else (clean_name or f"Catbox Video {idx + 1}"),
+                    "size_bytes": 0,
+                    "size_formatted": "HD Stream",
+                    "thumbnail": "",
+                    "fallback_thumbnail": "",
+                    "stream_url": fu,
+                    "hls_url": None,
+                    "download_url": fu,
+                    "quality": "HD",
+                    "duration": "",
+                    "source": "Catbox Album",
+                })
+
+            return {
+                **videos[0],
+                "platform": "catbox-album",
+                "surl": f"cb_{album_id}",
+                "dir_path": f"/{album_title}" if album_title else "",
+                "videos": videos,
+            }
+        except Exception as e:
+            self.last_diagnostics.append(f"Catbox album err: {type(e).__name__}: {e}")
+            return {
+                "success": False,
+                "platform": "catbox-album",
+                "surl": f"cb_{album_id}",
+                "message": "Failed to resolve Catbox album.",
+            }
+
+    def resolve_pixeldrain(self, url_str: str) -> Dict[str, Any]:
+        """Resolves Pixeldrain /u/<id>, /api/file/<id>, and /l/<list_id> via official Pixeldrain REST API."""
+        target = parse_pixeldrain_target(url_str)
+        if not target:
+            return {"success": False, "platform": "pixeldrain", "message": "Invalid Pixeldrain link ID."}
+
+        kind, pid = target
+        surl_tok = f"{'pl' if kind == 'list' else 'pd'}_{pid}"
+        hdrs = {"User-Agent": DEFAULT_HEADERS["User-Agent"], "Accept": "application/json"}
+        if self.pixeldrain_api_key:
+            tok = base64.b64encode(f":{self.pixeldrain_api_key}".encode("utf-8")).decode("ascii")
+            hdrs["Authorization"] = f"Basic {tok}"
+
+        def _thumb(fid: str, has_thumb: bool) -> str:
+            return f"https://pixeldrain.com/api/file/{urllib.parse.quote(fid, safe='')}/thumbnail?width=640&height=360" if has_thumb else ""
+
+        try:
+            if kind == "list":
+                with self._safe_get_stream(f"https://pixeldrain.com/api/list/{urllib.parse.quote(pid, safe='')}", headers=hdrs, timeout=8) as r:
+                    if r.status_code != 200:
+                        return {
+                            "success": False,
+                            "platform": "pixeldrain",
+                            "surl": surl_tok,
+                            "message": "Pixeldrain album not found or expired." if r.status_code == 404 else f"Pixeldrain returned HTTP {r.status_code}.",
+                        }
+                    data = r.json()
+                raw_files = data.get("files") if isinstance(data, dict) else []
+                videos: List[Dict[str, Any]] = []
+                for idx, f in enumerate(raw_files or []):
+                    if not isinstance(f, dict) or not f.get("id"):
+                        continue
+                    fid = str(f["id"])
+                    fname = str(f.get("name") or f"Pixeldrain Video {idx + 1}")
+                    mime = str(f.get("mime_type") or "").lower()
+                    if not (mime.startswith("video/") or fname.lower().endswith(VIDEO_EXTENSIONS)):
+                        continue
+                    sz = _safe_int(f.get("size"))
+                    stream_u = f"https://pixeldrain.com/api/file/{urllib.parse.quote(fid, safe='')}"
+                    videos.append({
+                        "success": True,
+                        "file_id": fid,
+                        "title": fname,
+                        "size_bytes": sz,
+                        "size_formatted": format_bytes(sz) if sz > 0 else "HD Stream",
+                        "thumbnail": _thumb(fid, bool(f.get("thumbnail_href"))),
+                        "fallback_thumbnail": "",
+                        "stream_url": stream_u,
+                        "hls_url": None,
+                        "download_url": stream_u,
+                        "quality": "HD",
+                        "duration": "",
+                        "source": "Pixeldrain Album",
+                    })
+                if not videos:
+                    return {
+                        "success": False,
+                        "platform": "pixeldrain",
+                        "surl": surl_tok,
+                        "message": "No playable video files found in this Pixeldrain album.",
+                    }
+                list_title = str(data.get("title") or "").strip()
+                return {
+                    **videos[0],
+                    "platform": "pixeldrain",
+                    "surl": surl_tok,
+                    "dir_path": f"/{list_title}" if list_title else "",
+                    "videos": videos,
+                }
+
+            with self._safe_get_stream(f"https://pixeldrain.com/api/file/{urllib.parse.quote(pid, safe='')}/info", headers=hdrs, timeout=8) as r:
+                data = r.json() if getattr(r, "text", None) is not None else {}
+                status_code = r.status_code
+            if status_code != 200 or not isinstance(data, dict) or data.get("success") is False:
+                return {
+                    "success": False,
+                    "platform": "pixeldrain",
+                    "surl": surl_tok,
+                    "message": (data.get("message") if isinstance(data, dict) else None) or (
+                        "Pixeldrain file not found or expired." if status_code == 404 else f"Pixeldrain returned HTTP {status_code}."
+                    ),
+                }
+
+            mime = str(data.get("mime_type") or "").lower()
+            fname = str(data.get("name") or "")
+            if mime and not mime.startswith("video/") and mime != "application/octet-stream" and not fname.lower().endswith(VIDEO_EXTENSIONS):
+                return {
+                    "success": False,
+                    "platform": "pixeldrain",
+                    "surl": surl_tok,
+                    "message": f"Unsupported Pixeldrain file type ({mime}).",
+                }
+
+            sz = _safe_int(data.get("size"))
+            thumb_u = _thumb(pid, bool(data.get("thumbnail_href")))
+            avail = str(data.get("availability") or "").lower()
+            if avail:
+                needs_key = (not self.pixeldrain_api_key) and any(k in avail for k in ("captcha", "rate_limited", "hotlink"))
+                return {
+                    "success": False,
+                    "platform": "pixeldrain",
+                    "surl": surl_tok,
+                    "requires_auth_api": needs_key,
+                    "title": fname or f"Pixeldrain Video {pid}",
+                    "size_bytes": sz,
+                    "size_formatted": format_bytes(sz) if sz > 0 else "Unknown Size",
+                    "thumbnail": thumb_u,
+                    "message": data.get("availability_message") or (
+                        "Pixeldrain free hotlink/rate limit reached. Configure PIXELDRAIN_API_KEY or open on pixeldrain.com."
+                        if needs_key else f"Pixeldrain file unavailable ({data.get('availability')})."
+                    ),
+                }
+
+            stream_u = f"https://pixeldrain.com/api/file/{urllib.parse.quote(pid, safe='')}"
+            item = {
+                "success": True,
+                "file_id": pid,
+                "title": fname or f"Pixeldrain Video {pid}",
+                "size_bytes": sz,
+                "size_formatted": format_bytes(sz) if sz > 0 else "HD Stream",
+                "thumbnail": thumb_u,
+                "fallback_thumbnail": "",
+                "stream_url": stream_u,
+                "hls_url": None,
+                "download_url": stream_u,
+                "quality": "HD",
+                "duration": "",
+                "source": "Pixeldrain",
+            }
+            return {**item, "platform": "pixeldrain", "surl": surl_tok, "dir_path": "", "videos": [item]}
+        except Exception as e:
+            self.last_diagnostics.append(f"Pixeldrain err: {type(e).__name__}: {e}")
+            return {
+                "success": False,
+                "platform": "pixeldrain",
+                "surl": surl_tok,
+                "message": "Failed to resolve Pixeldrain link.",
+            }
+
+    def resolve_imgbasket(self, url_str: str) -> Dict[str, Any]:
+        """Resolves ImgBasket share/album pages into direct video stream URLs."""
+        if not is_imgbasket_url(url_str):
+            return {"success": False, "platform": "imgbasket", "message": "Invalid ImgBasket link."}
+        def _build_direct_item(target_url: str, size_bytes: int = 0) -> Dict[str, Any]:
+            fname = urllib.parse.unquote(urllib.parse.urlparse(target_url).path.rsplit("/", 1)[-1] or "ImgBasket Video")
+            clean_name = re.sub(r"\.[a-z0-9]{2,5}$", "", fname, flags=re.I).replace("_", " ").replace("-", " ").strip()
+            sz = _safe_int(size_bytes)
+            item = {
+                "success": True,
+                "file_id": "ib_1",
+                "title": clean_name or "ImgBasket Video",
+                "size_bytes": sz,
+                "size_formatted": format_bytes(sz) if sz > 0 else "Full HD Stream",
+                "thumbnail": "",
+                "fallback_thumbnail": "",
+                "stream_url": target_url,
+                "hls_url": None,
+                "download_url": target_url,
+                "quality": "HD",
+                "duration": "",
+                "source": "ImgBasket",
+            }
+            return {**item, "platform": "imgbasket", "surl": "", "dir_path": "", "videos": [item]}
+
+        if is_direct_video_url(url_str):
+            return _build_direct_item(url_str)
+
+        try:
+            with self._safe_get_stream(
+                url_str,
+                headers={**DEFAULT_HEADERS, "Referer": "https://imgbasket.com/", "Accept": "text/html,*/*"},
+                timeout=8,
+            ) as r:
+                if r.status_code != 200:
+                    return {
+                        "success": False,
+                        "platform": "imgbasket",
+                        "message": "ImgBasket link not found or expired." if r.status_code == 404 else f"ImgBasket returned HTTP {r.status_code}.",
+                    }
+                ctype = (r.headers.get("Content-Type") or "").lower()
+                if ctype.startswith("video/"):
+                    clen = _safe_int(r.headers.get("Content-Length"))
+                    return _build_direct_item(r.url or url_str, clen)
+
+                chunks = []
+                total_read = 0
+                for chunk in r.iter_content(chunk_size=16384):
+                    if not chunk:
+                        continue
+                    chunks.append(chunk)
+                    total_read += len(chunk)
+                    if total_read >= 512000:
+                        break
+                body = b"".join(chunks).decode(r.encoding or "utf-8", errors="replace")[:512000]
+            if re.search(r'type=["\']password["\']', body, re.I) and not re.search(r"<(?:video|source)\b", body, re.I):
+                return {
+                    "success": False,
+                    "platform": "imgbasket",
+                    "message": "This ImgBasket link is password-protected; remove the password or use the direct file link.",
+                }
+
+            title_m = re.search(r"<title[^>]*>([^<]+)</title>", body, re.I)
+            page_title = html.unescape(title_m.group(1)).strip() if title_m else ""
+            page_title = re.sub(r"\s*[·|-]\s*ImgBasket.*$", "", page_title, flags=re.I).strip()
+
+            thumb_m = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', body, re.I)
+            thumb_u = urllib.parse.urljoin(url_str, html.unescape(thumb_m.group(1))) if thumb_m else ""
+            if thumb_u and not is_terabox_url(thumb_u):
+                thumb_u = ""
+
+            cands: List[str] = []
+            def _add_cand(raw_u: str):
+                if not raw_u:
+                    return
+                abs_u = urllib.parse.urljoin(url_str, html.unescape(raw_u))
+                if abs_u not in cands and is_terabox_url(abs_u):
+                    cands.append(abs_u)
+
+            for m in re.finditer(r'<meta[^>]+(?:property|name)=["\']og:video(?::secure_url|:url)?["\'][^>]+content=["\']([^"\']+)["\']', body, re.I):
+                _add_cand(m.group(1))
+            for m in re.finditer(r'<(?:video|source)\b[^>]+src=["\']([^"\']+)["\']', body, re.I):
+                _add_cand(m.group(1))
+            for m in re.finditer(r'https?://[^\s"\'<>]+?\.(?:mp4|webm|mov|m4v|mkv)(?:\?[^\s"\'<>]*)?', body, re.I):
+                _add_cand(m.group(0))
+
+            if not cands:
+                return {
+                    "success": False,
+                    "platform": "imgbasket",
+                    "message": "No playable video stream found on this ImgBasket link. Try pasting the Direct link.",
+                }
+
+            videos: List[Dict[str, Any]] = []
+            for idx, su in enumerate(cands):
+                fname = urllib.parse.unquote(urllib.parse.urlparse(su).path.rsplit("/", 1)[-1] or "")
+                clean_name = re.sub(r"\.[a-z0-9]{2,5}$", "", fname, flags=re.I).replace("_", " ").replace("-", " ").strip()
+                videos.append({
+                    "success": True,
+                    "file_id": f"ib_{idx + 1}",
+                    "title": page_title if (len(cands) == 1 and page_title) else (clean_name or f"ImgBasket Video {idx + 1}"),
+                    "size_bytes": 0,
+                    "size_formatted": "Full HD Stream",
+                    "thumbnail": thumb_u if idx == 0 else "",
+                    "fallback_thumbnail": "",
+                    "stream_url": su,
+                    "hls_url": None,
+                    "download_url": su,
+                    "quality": "HD",
+                    "duration": "",
+                    "source": "ImgBasket",
+                })
+            return {
+                **videos[0],
+                "platform": "imgbasket",
+                "surl": "",
+                "dir_path": f"/{page_title}" if (len(videos) > 1 and page_title) else "",
+                "videos": videos,
+            }
+        except Exception as e:
+            self.last_diagnostics.append(f"ImgBasket err: {type(e).__name__}: {e}")
+            return {"success": False, "platform": "imgbasket", "message": "Failed to resolve ImgBasket link."}
+
     def resolve_via_worker_engine(self, surl_or_url: str) -> Optional[Dict[str, Any]]:
         """
         Primary Engine for Cloud & Datacenter Deployments (Render / Koyeb / VPS):
@@ -557,7 +1065,9 @@ class TeraBoxExtractor:
         _, share_token, _ = self.parse_surl_pair(surl_or_url)
         dir_path = extract_share_path(surl_or_url)
 
-        if surl_or_url.startswith("http") and (dir_path or is_diskwala_url(surl_or_url)):
+        if parse_platform_alias(surl_or_url) or is_pixeldrain_url(surl_or_url) or is_catbox_album_url(surl_or_url) or is_imgbasket_url(surl_or_url) or is_diskwala_url(surl_or_url):
+            target = surl_or_url
+        elif surl_or_url.startswith("http") and dir_path:
             target = surl_or_url
         elif share_token:
             target = f"https://1024terabox.com/s/{share_token}"
@@ -789,6 +1299,9 @@ class TeraBoxExtractor:
         Guarded with strict SSRF protection and domain allowlisting.
         """
         self.last_diagnostics = []
+        alias_url = parse_platform_alias(share_url)
+        if alias_url:
+            share_url = alias_url
 
         if not is_terabox_url(share_url):
             logger.warning("[TeraBoxExtractor] SSRF Guard: Rejected unverified domain request.")
@@ -833,6 +1346,30 @@ class TeraBoxExtractor:
             if worker_dw and (worker_dw.get("success") or worker_dw.get("requires_auth_api")):
                 return worker_dw
             return self.resolve_diskwala(dw_target)
+
+        # Route Pixeldrain URLs (/u/, /l/, /api/file/) through Worker first (ISP bypass) then direct API
+        if is_pixeldrain_url(clean_url) or is_pixeldrain_url(share_url):
+            pd_target = clean_url if is_pixeldrain_url(clean_url) else share_url
+            worker_pd = self.resolve_via_worker_engine(pd_target)
+            if worker_pd and (worker_pd.get("success") or worker_pd.get("requires_auth_api")):
+                return worker_pd
+            return self.resolve_pixeldrain(pd_target)
+
+        # Route Catbox.moe /c/<album_id> albums through Worker first (ISP bypass) then direct scraper
+        if is_catbox_album_url(clean_url) or is_catbox_album_url(share_url):
+            cb_target = clean_url if is_catbox_album_url(clean_url) else share_url
+            worker_cb = self.resolve_via_worker_engine(cb_target)
+            if worker_cb and worker_cb.get("success"):
+                return worker_cb
+            return self.resolve_catbox_album(cb_target)
+
+        # Route ImgBasket page/album links through Worker first then direct parser
+        if is_imgbasket_url(clean_url) or is_imgbasket_url(share_url):
+            ib_target = clean_url if is_imgbasket_url(clean_url) else share_url
+            worker_ib = self.resolve_via_worker_engine(ib_target)
+            if worker_ib and worker_ib.get("success"):
+                return worker_ib
+            return self.resolve_imgbasket(ib_target)
 
         raw_token, share_token, short_token = self.parse_surl_pair(clean_url)
         if not raw_token:

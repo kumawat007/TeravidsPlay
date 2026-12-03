@@ -7,7 +7,7 @@
   <title>TeravidsPlay — Instant Cloud Video Player &amp; Telegram Mini App</title>
 
   <!-- SEO & OpenGraph -->
-  <meta name="description" content="Ad-free Full HD cloud video link player inside Telegram Mini App for @teravidsplayer — paste TeraBox, Catbox, MP4 & HLS links with zero ads, 4X speed & 300% sound boost." />
+  <meta name="description" content="Ad-free Full HD cloud video link player inside Telegram Mini App for @teravidsplayer — paste TeraBox, Pixeldrain, Qu.ax, Catbox, Litterbox, Uguu, MP4 & HLS links with zero ads, 4X speed & 300% sound boost." />
   <meta property="og:title" content="TeravidsPlay — Instant Cloud Video Player & Telegram Mini App" />
   <meta property="og:description" content="Fast ad-free cloud cinema streaming inside Telegram Mini App for @teravidsplayer." />
 
@@ -101,7 +101,7 @@
             <span class="vip-step-num" aria-hidden="true">🔗</span>
             <div>
               <strong>2. Paste Any Link</strong>
-              <span>TeraBox, Catbox, MP4 &amp; HLS</span>
+              <span>TeraBox, Pixeldrain, Qu.ax, Catbox</span>
             </div>
           </li>
           <li class="vip-step-item">
@@ -142,7 +142,7 @@
                 id="videoLinkInput"
                 name="url"
                 class="paste-url-input"
-                placeholder="https://terabox.com/s/... or https://files.catbox.moe/..."
+                placeholder="https://terabox.com/s/... or https://pixeldrain.com/u/... or https://qu.ax/..."
                 inputmode="url"
                 enterkeyhint="go"
                 autocomplete="url"
@@ -150,14 +150,16 @@
                 autocapitalize="none"
                 spellcheck="false"
                 required
-                aria-describedby="videoLinkHelp pasteLinkError"
+                aria-invalid="false"
+                aria-describedby="videoLinkHelp"
+                data-error="pasteLinkError"
               />
               <button type="submit" id="pasteStreamBtn" class="home-action-btn btn-stream-submit">
                 <span aria-hidden="true">▶</span>
                 <span>Stream Link</span>
               </button>
             </div>
-            <p id="videoLinkHelp" class="paste-help-text">Supports TeraBox, Catbox.moe, Direct MP4 &amp; HLS (.m3u8) links. Requires <b>@teravidsplayer</b> membership to unlock playback.</p>
+            <p id="videoLinkHelp" class="paste-help-text">Supports TeraBox, Pixeldrain, ImgBasket (20 GB), Qu.ax, Catbox.moe (files &amp; albums), Litterbox, Uguu.se, Direct MP4 &amp; HLS (.m3u8) links. Requires <b>@teravidsplayer</b> membership to unlock playback.</p>
             <p id="pasteLinkError" class="paste-error-msg" role="status" aria-live="polite" hidden></p>
           </div>
         </form>
