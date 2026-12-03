@@ -434,7 +434,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (tok.startsWith('p_')) {
         const pid = tok.slice(2);
         if (/^[A-Za-z0-9_-]{4,32}$/.test(pid)) {
-          return { stream: `https://pixeldrain.com/api/file/${pid}` };
+          return { surl: `pd_${pid}` };
         }
         return {};
       }
@@ -1675,7 +1675,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (opt.url) {
       const resumeAt = videoElement.currentTime || 0;
       const wasPlaying = !videoElement.paused;
-      const candidates = buildCandidatesForSingleUrl(opt.url);
+      const candidates = buildCandidatesForSingleUrl(opt.url, { workerFirst: Boolean(opt.workerFirst) });
       startCandidateQueue(candidates, resumeAt, wasPlaying);
       showToast(`Quality: ${opt.label}`);
     }
@@ -2140,7 +2140,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function buildCandidatesForSingleUrl(rawUrl) {
+  function buildCandidatesForSingleUrl(rawUrl, opts = {}) {
     if (!isSafeHttpUrl(rawUrl)) return [];
     const list = [];
     const isHls = rawUrl.includes('.m3u8') || rawUrl.includes('/hls?');
@@ -2157,7 +2157,7 @@ document.addEventListener('DOMContentLoaded', () => {
       return list;
     }
 
-    // Pixeldrain: prioritize India-accessible direct mirrors (.net/.biz/.dev/.nl) before .com & Worker fallback
+    // Pixeldrain: prioritize Worker proxy if PIXELDRAIN_API_KEY is enabled; otherwise direct unblocked mirrors first
     const pdFileIdMatch = (() => {
       try {
         const u = new URL(rawUrl);
@@ -2170,11 +2170,16 @@ document.addEventListener('DOMContentLoaded', () => {
     })();
     if (pdFileIdMatch && !mediaSourceAttached) {
       const fidSafe = encodeURIComponent(pdFileIdMatch);
-      for (const pdMirror of ['pixeldrain.net', 'pixeldrain.biz', 'pixeldrain.dev', 'pixeldrain.nl', 'pixeldrain.com']) {
+      if (opts.workerFirst) {
+        list.push({ url: proxied, isHls: false, isCors: true, raw: rawUrl });
+      }
+      for (const pdMirror of ['pixeldrain.biz', 'pixeldrain.net', 'pixeldrain.dev', 'pixeldrain.nl', 'pixeldrain.com']) {
         const mUrl = `https://${pdMirror}/api/file/${fidSafe}`;
         list.push({ url: mUrl, isHls: false, isCors: false, raw: rawUrl });
       }
-      list.push({ url: proxied, isHls: false, isCors: true, raw: rawUrl });
+      if (!opts.workerFirst) {
+        list.push({ url: proxied, isHls: false, isCors: true, raw: rawUrl });
+      }
       return list;
     }
 
@@ -2720,7 +2725,7 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
     if (mp4Url) {
-      qualityList.push({ id: 'q-mp4', label: 'Original MP4', url: mp4Url });
+      qualityList.push({ id: 'q-mp4', label: 'Original MP4', url: mp4Url, workerFirst: Boolean(vid.workerFirst) });
     }
 
     availableQualities = qualityList;
@@ -2738,7 +2743,7 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
     if (mp4Url) {
-      allCandidates.push(...buildCandidatesForSingleUrl(mp4Url));
+      allCandidates.push(...buildCandidatesForSingleUrl(mp4Url, { workerFirst: Boolean(vid.workerFirst) }));
     }
     // Native HLS Safari fallback if Hls.js isn't supported
     if (allCandidates.length === 0 && hlsEntries[0]?.url) {

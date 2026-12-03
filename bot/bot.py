@@ -548,7 +548,7 @@ def decode_compact_start_token(payload: str) -> Dict[str, Any]:
         if tok.startswith("p_"):
             pid = tok[2:]
             if re.fullmatch(r"[A-Za-z0-9_-]{4,32}", pid):
-                return {"stream_url": f"https://pixeldrain.com/api/file/{pid}"}
+                return {"surl": f"pd_{pid}"}
             return {"open": True}
         if tok.startswith("pl_"):
             m_pl = re.fullmatch(r"pl_(?:(\d+)_)?([A-Za-z0-9_-]{4,32})", tok)

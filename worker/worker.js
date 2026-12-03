@@ -1034,8 +1034,9 @@ async function resolvePixeldrainLink(pixeldrainUrl, env = {}, ctx = null, bypass
     return { success: false, platform: "pixeldrain", message: "Invalid Pixeldrain link ID." };
   }
 
+  const pdKey = (env.PIXELDRAIN_API_KEY || "").trim();
   const surlToken = `${target.kind === "list" ? "pl" : "pd"}_${target.id}`;
-  const cacheKeyUrl = `https://teravidsplay-cache.internal/v2/pixeldrain?kind=${target.kind}&id=${encodeURIComponent(target.id)}`;
+  const cacheKeyUrl = `https://teravidsplay-cache.internal/v3/pixeldrain?kind=${target.kind}&id=${encodeURIComponent(target.id)}&auth=${pdKey ? 1 : 0}`;
   if (!bypassCache && typeof caches !== "undefined" && caches.default) {
     try {
       const cached = await caches.default.match(cacheKeyUrl);
@@ -1048,7 +1049,6 @@ async function resolvePixeldrainLink(pixeldrainUrl, env = {}, ctx = null, bypass
     } catch (e) {}
   }
 
-  const pdKey = (env.PIXELDRAIN_API_KEY || "").trim();
   const headers = {
     "User-Agent": DEFAULT_UA,
     "Accept": "application/json",
@@ -1100,6 +1100,7 @@ async function resolvePixeldrainLink(pixeldrainUrl, env = {}, ctx = null, bypass
         fallbackThumbnailUrl: buildThumbUrl(f.id, Boolean(f.thumbnail_href), "pixeldrain.com"),
         stream_url: `https://pixeldrain.net/api/file/${encodeURIComponent(f.id)}`,
         hls_url: "",
+        workerFirst: Boolean(pdKey),
         source: "pixeldrain-list",
       }));
 
@@ -1185,6 +1186,7 @@ async function resolvePixeldrainLink(pixeldrainUrl, env = {}, ctx = null, bypass
           fallbackThumbnailUrl: fallbackThumbUrl,
           stream_url: `https://pixeldrain.net/api/file/${encodeURIComponent(target.id)}`,
           hls_url: "",
+          workerFirst: Boolean(pdKey),
           source: "pixeldrain",
         },
       ],
@@ -1805,7 +1807,7 @@ async function serveProxiedMedia(request, workerOrigin, targetUrl, env = {}) {
     }
   }
 
-  const isCacheableStaticHost = /(^|\.)(catbox\.moe|qu\.ax|uguu\.se|imgbasket\.com|archive\.org|r2\.dev|b-cdn\.net)$/i.test(
+  const isCacheableStaticHost = /(^|\.)(catbox\.moe|qu\.ax|uguu\.se|pixeldrain\.(?:com|net|biz|dev|nl|tech)|imgbasket\.com|archive\.org|r2\.dev|b-cdn\.net)$/i.test(
     (() => { try { return new URL(finalUrl).hostname; } catch (e) { return ""; } })()
   );
 
