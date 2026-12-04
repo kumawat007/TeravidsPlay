@@ -977,7 +977,8 @@ document.addEventListener('DOMContentLoaded', () => {
       const isDirectFile = /\.(mp4|m3u8|webm|mov|m4v|mkv)(\?|$)/i.test(parsed.pathname);
       const isResolverHost = hostMatchesList(parsed.hostname, [
         'terabox.com', 'terabox.app', 'teraboxapp.com', '1024tera.com', '1024terabox.com',
-        'diskwala.com', 'pixeldrain.com',
+        'diskwala.com', 'pixeldrain.com', 'pixeldrain.net', 'pixeldrain.biz',
+        'pixeldrain.dev', 'pixeldrain.nl', 'pixeldrain.tech',
       ]);
       if (isDirectFile && !isResolverHost) {
         return { playerUrl: `${window.location.origin}/?stream=${encodeURIComponent(val)}` };
@@ -1213,10 +1214,16 @@ document.addEventListener('DOMContentLoaded', () => {
       e.target.closest('.player-overlay-bottom') ||
       e.target.closest('.scrubber-container') ||
       e.target.closest('.settings-popover') ||
-      e.target.closest('.channel-gate-card') ||
-      e.target.closest('.error-card')
+      e.target.closest('.channel-gate-overlay') ||
+      e.target.closest('.error-overlay')
     ) {
       showControls(4000);
+      return;
+    }
+
+    if (settingsMenu && settingsMenu.style.display === 'block') {
+      closeSettingsMenu(false);
+      showControls(3500);
       return;
     }
 
@@ -2357,6 +2364,7 @@ document.addEventListener('DOMContentLoaded', () => {
       ? 'Streaming via edge fallback...'
       : 'Connecting high-speed stream...';
     errorOverlay.style.display = 'none';
+    if (playerContainer) playerContainer.classList.remove('error-active');
 
     if (hlsInstance) {
       hlsInstance.destroy();
@@ -2557,6 +2565,7 @@ document.addEventListener('DOMContentLoaded', () => {
     errorHeading.textContent = heading;
     errorMsg.textContent = message;
     errorOverlay.style.display = 'flex';
+    if (playerContainer) playerContainer.classList.add('error-active');
   }
 
   function syncChannelLink() {
@@ -2735,6 +2744,7 @@ document.addEventListener('DOMContentLoaded', () => {
     stopPosterFrameCapture();
     resetScrubberUi();
     errorOverlay.style.display = 'none';
+    if (playerContainer) playerContainer.classList.remove('error-active');
     if (videoPosterOverlay) videoPosterOverlay.style.display = 'none';
 
     const title = vid.title || cleanTitle || 'TeraBox Video';
@@ -2843,6 +2853,7 @@ document.addEventListener('DOMContentLoaded', () => {
     loader.classList.remove('hidden');
     loaderText.textContent = 'Resolving video details...';
     errorOverlay.style.display = 'none';
+    if (playerContainer) playerContainer.classList.remove('error-active');
 
     try {
       const resolveParams = new URLSearchParams({ surl: targetIdOrUrl });

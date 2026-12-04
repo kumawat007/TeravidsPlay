@@ -36,6 +36,7 @@
 
 html {
   scroll-padding-top: calc(54px + max(env(safe-area-inset-top, 0px), var(--tg-viewport-safe-area-inset-top, 0px)) + var(--tg-viewport-content-safe-area-inset-top, 0px));
+  scroll-padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px), var(--tg-viewport-safe-area-inset-bottom, 0px));
 }
 
 html,
@@ -46,7 +47,32 @@ body {
   color: var(--cinema-text);
   font-family: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
-  overflow-x: hidden;
+  overflow-wrap: break-word;
+}
+
+:where(a, code) {
+  overflow-wrap: anywhere;
+}
+
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+p,
+li {
+  text-wrap: pretty;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 /* ==========================================================================
@@ -152,12 +178,15 @@ progress.splash-progress::-moz-progress-bar {
 .nav-left {
   display: flex;
   align-items: center;
+  min-inline-size: 0;
 }
 
 .nav-brand {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-inline-size: 0;
+  max-inline-size: 100%;
   text-decoration: none;
   color: #ffffff;
   transition: opacity 0.2s ease;
@@ -171,18 +200,24 @@ progress.splash-progress::-moz-progress-bar {
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
 }
 
 .nav-brand-title {
   font-size: 18px;
   font-weight: 800;
   letter-spacing: -0.5px;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .nav-vip-badge {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
   font-size: 10.5px;
   font-weight: 800;
   letter-spacing: 0.4px;
@@ -213,9 +248,18 @@ progress.splash-progress::-moz-progress-bar {
   white-space: nowrap;
 }
 
-.nav-pill:hover {
-  transform: translateY(-1px);
-  filter: brightness(1.1);
+.nav-pill:active,
+.home-action-btn:active,
+.action-btn-pill:active,
+.gate-btn:active {
+  transform: scale(0.98);
+}
+
+@media (hover: hover) {
+  .nav-pill:hover {
+    transform: translateY(-1px);
+    filter: brightness(1.1);
+  }
 }
 
 .nav-pill-telegram {
@@ -234,11 +278,12 @@ progress.splash-progress::-moz-progress-bar {
    2. HOME PAGE VIEW (Telegram Channel Growth #1 + Link Streamer)
    ========================================================================== */
 .home-container {
-  min-height: calc(100vh - 54px);
+  min-block-size: calc(100vh - 54px);
+  min-block-size: calc(100dvh - 54px - max(env(safe-area-inset-top, 0px), var(--tg-viewport-safe-area-inset-top, 0px)) - var(--tg-viewport-content-safe-area-inset-top, 0px));
   display: flex;
-  align-items: center;
+  align-items: safe center;
   justify-content: center;
-  padding: 28px 18px max(28px, env(safe-area-inset-bottom, 0px));
+  padding: 24px max(16px, env(safe-area-inset-right, 0px)) max(28px, env(safe-area-inset-bottom, 0px), var(--tg-viewport-safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
   background:
     radial-gradient(circle at 22% 20%, rgba(0, 136, 204, 0.16) 0%, transparent 50%),
     radial-gradient(circle at 80% 75%, rgba(79, 70, 229, 0.16) 0%, transparent 55%);
@@ -322,7 +367,7 @@ progress.splash-progress::-moz-progress-bar {
 }
 
 .home-title {
-  font-size: 26px;
+  font-size: clamp(1.375rem, 1.05rem + 1.4vw, 1.75rem);
   font-weight: 800;
   color: #ffffff;
   letter-spacing: -0.5px;
@@ -384,9 +429,10 @@ progress.splash-progress::-moz-progress-bar {
 
 .home-actions-row {
   display: flex;
-  gap: 12px;
+  gap: 10px;
   justify-content: center;
   flex-wrap: wrap;
+  flex-wrap: balance;
   margin-bottom: 24px;
 }
 
@@ -407,9 +453,35 @@ progress.splash-progress::-moz-progress-bar {
   transition: transform 0.15s ease, filter 0.15s ease;
 }
 
-.home-action-btn:hover {
-  transform: translateY(-2px);
-  filter: brightness(1.1);
+@media (hover: hover) {
+  .home-action-btn:hover {
+    transform: translateY(-2px);
+    filter: brightness(1.1);
+  }
+}
+
+@media (max-width: 560px) {
+  .home-container {
+    padding: 14px max(12px, env(safe-area-inset-right, 0px)) max(22px, env(safe-area-inset-bottom, 0px), var(--tg-viewport-safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
+  }
+
+  .home-card {
+    padding: 22px 16px;
+    border-radius: 20px;
+  }
+
+  .home-actions-row {
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .home-action-btn {
+    width: 100%;
+  }
+
+  .paste-form-box {
+    padding: 14px;
+  }
 }
 
 .btn-channel-primary {
@@ -528,6 +600,7 @@ progress.splash-progress::-moz-progress-bar {
 .home-chips-row {
   display: flex;
   flex-wrap: wrap;
+  flex-wrap: balance;
   justify-content: center;
   gap: 8px;
   margin-bottom: 22px;
@@ -579,8 +652,9 @@ progress.splash-progress::-moz-progress-bar {
 .cinema-player-viewport {
   position: relative;
   width: 100%;
+  max-inline-size: 100%;
   height: min(84vh, calc(100vw * 9 / 16));
-  height: min(84dvh, calc(100vw * 9 / 16));
+  height: min(84dvh, 56.25dvw);
   background: #000000;
   overflow: hidden;
   outline: none;
@@ -683,6 +757,7 @@ progress.splash-progress::-moz-progress-bar {
 
 /* 100% Transparent Top Icon Buttons with Smooth Drop Shadows */
 .top-icon-btn {
+  position: relative;
   background: transparent;
   border: none;
   color: #ffffff;
@@ -696,6 +771,15 @@ progress.splash-progress::-moz-progress-bar {
   text-decoration: none;
   filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.8));
   transition: background 0.15s ease, transform 0.15s ease, color 0.15s ease;
+}
+
+@media (pointer: coarse) {
+  .top-icon-btn::after,
+  .settings-close-btn::after {
+    content: "";
+    position: absolute;
+    inset: -5px;
+  }
 }
 
 .top-icon-btn:hover {
@@ -935,6 +1019,7 @@ progress.splash-progress::-moz-progress-bar {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-inline-size: 0;
 }
 
 .ctrl-btn {
@@ -1053,13 +1138,17 @@ progress.splash-progress::-moz-progress-bar {
   bottom: 64px;
   right: 18px;
   width: 280px;
-  background: rgba(15, 23, 42, 0.88);
+  max-block-size: calc(100% - 76px);
+  background: rgba(15, 23, 42, 0.94);
   backdrop-filter: blur(24px);
   border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 16px;
   box-shadow: 0 18px 45px rgba(0, 0, 0, 0.9);
   z-index: 30;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   animation: popIn 0.18s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
@@ -1090,13 +1179,18 @@ progress.splash-progress::-moz-progress-bar {
 }
 
 .settings-close-btn {
+  position: relative;
   background: transparent;
   border: none;
   color: var(--cinema-text-muted);
   font-size: 14px;
   cursor: pointer;
-  padding: 2px 6px;
-  border-radius: 4px;
+  min-inline-size: var(--target-size);
+  min-block-size: var(--target-size);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
 }
 
 .settings-close-btn:hover {
@@ -1111,6 +1205,7 @@ progress.splash-progress::-moz-progress-bar {
 
 .settings-row-btn {
   width: 100%;
+  min-block-size: var(--target-size);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1148,6 +1243,7 @@ progress.splash-progress::-moz-progress-bar {
 
 .subview-back-btn {
   width: 100%;
+  min-block-size: var(--target-size);
   text-align: left;
   padding: 8px 16px 10px;
   background: transparent;
@@ -1170,6 +1266,7 @@ progress.splash-progress::-moz-progress-bar {
 
 .option-item {
   width: 100%;
+  min-block-size: var(--target-size);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1312,9 +1409,11 @@ progress.splash-progress::-moz-progress-bar {
   background: radial-gradient(circle at center, rgba(17, 12, 24, 0.88) 0%, rgba(6, 9, 14, 0.94) 100%);
   backdrop-filter: blur(14px);
   display: flex;
-  align-items: center;
+  align-items: safe center;
   justify-content: center;
   padding: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   z-index: 40;
 }
 
@@ -1323,11 +1422,13 @@ progress.splash-progress::-moz-progress-bar {
   border: 1px solid rgba(56, 189, 248, 0.28);
   border-radius: 20px;
   padding: 22px 20px;
+  margin: auto;
   text-align: center;
   max-width: 440px;
   width: 100%;
   max-height: 100%;
   overflow-y: auto;
+  overscroll-behavior: contain;
   box-shadow: 0 18px 46px rgba(0, 0, 0, 0.88);
 }
 
@@ -1435,19 +1536,24 @@ progress.splash-progress::-moz-progress-bar {
   inset: 0;
   background: rgba(6, 9, 14, 0.94);
   display: flex;
-  align-items: center;
+  align-items: safe center;
   justify-content: center;
-  padding: 20px;
+  padding: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   z-index: 35;
 }
 
 .error-card {
   background: var(--cinema-surface);
   border: 1px solid var(--cinema-border);
-  border-radius: 14px;
-  padding: 26px 20px;
+  border-radius: 16px;
+  padding: 22px 18px;
+  margin: auto;
   text-align: center;
-  max-width: 360px;
+  width: 100%;
+  max-inline-size: min(380px, 100%);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.8);
 }
 
 .error-icon {
@@ -1519,11 +1625,11 @@ progress.splash-progress::-moz-progress-bar {
 
 .info-title-group {
   flex: 1;
-  min-width: 280px;
+  min-inline-size: min(260px, 100%);
 }
 
 .video-main-title {
-  font-size: 21px;
+  font-size: clamp(1.02rem, 0.94rem + 0.65vw, 1.32rem);
   font-weight: 800;
   color: #ffffff;
   line-height: 1.35;
@@ -1579,10 +1685,12 @@ progress.splash-progress::-moz-progress-bar {
   transition: all 0.15s ease;
 }
 
-.action-btn-pill:hover {
-  background: var(--cinema-surface-hover);
-  border-color: rgba(255, 255, 255, 0.25);
-  transform: translateY(-1px);
+@media (hover: hover) {
+  .action-btn-pill:hover {
+    background: var(--cinema-surface-hover);
+    border-color: rgba(255, 255, 255, 0.25);
+    transform: translateY(-1px);
+  }
 }
 
 .btn-highlight {
@@ -1674,7 +1782,11 @@ progress.splash-progress::-moz-progress-bar {
   }
 
   .cinema-player-viewport.gate-active {
-    min-height: 390px;
+    min-block-size: min(390px, 78dvh);
+  }
+
+  .cinema-player-viewport.error-active {
+    min-block-size: min(300px, 68dvh);
   }
 
   .channel-gate-card {
@@ -1688,8 +1800,8 @@ progress.splash-progress::-moz-progress-bar {
 
   /* Scrubber Touch Targets for Mobile Fingers */
   .scrubber-container {
-    height: 26px;
-    padding: 10px 0;
+    height: 30px;
+    padding: 12px 0;
     touch-action: none;
     margin-bottom: 2px;
   }
@@ -1700,43 +1812,45 @@ progress.splash-progress::-moz-progress-bar {
   }
 
   .scrubber-thumb {
-    width: 14px;
-    height: 14px;
+    width: 15px;
+    height: 15px;
     opacity: 1 !important;
-    transform: scale(1.1);
+    transform: translate(-50%, -50%) scale(1.05);
   }
 
   /* Controls Row: Zero-Overflow, 100% Touch-Friendly Spacing */
   .player-overlay-bottom {
-    padding: 0 8px max(6px, env(safe-area-inset-bottom, 0px));
+    padding: 0 8px max(6px, env(safe-area-inset-bottom, 0px), var(--tg-viewport-safe-area-inset-bottom, 0px));
   }
 
   .controls-row {
     display: flex;
     justify-content: space-between;
-    align-items: center;
+    align-items: safe center;
     width: 100%;
-    overflow: hidden;
+    gap: 4px;
   }
 
   .controls-left {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 2px;
     flex-shrink: 0;
+    min-inline-size: 0;
   }
 
   .controls-right {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 2px;
     flex-shrink: 0;
+    min-inline-size: 0;
   }
 
-  /* Control buttons sized for comfortable mobile touch */
+  /* Control buttons preserve WCAG touch target height while fitting narrow phones */
   .ctrl-btn {
-    min-width: 38px;
-    min-height: 38px;
+    min-inline-size: 40px;
+    min-block-size: var(--target-size);
     padding: 6px;
     display: inline-flex;
     align-items: center;
@@ -1772,31 +1886,46 @@ progress.splash-progress::-moz-progress-bar {
     font-size: 11px;
     letter-spacing: -0.2px;
     white-space: nowrap;
-    padding: 0 3px;
+    padding: 0 2px;
   }
 
   .top-video-title {
     font-size: 13px;
-    max-width: calc(100vw - 110px);
   }
 
-  /* Settings Popover on Mobile */
-  .settings-popover {
-    width: 260px;
-    max-width: calc(100vw - 20px);
-    right: 8px;
-    bottom: 54px;
-    border-radius: 14px;
+  /* Portrait Mobile Settings Bottom Sheet (Never clipped by 16:9 viewport!) */
+  .cinema-player-viewport:not(.mobile-force-landscape):not(:fullscreen) .settings-popover {
+    position: fixed;
+    inset-inline: 10px;
+    inset-block-start: auto;
+    inset-block-end: max(12px, env(safe-area-inset-bottom, 0px), var(--tg-viewport-safe-area-inset-bottom, 0px));
+    width: auto;
+    max-inline-size: 460px;
+    margin-inline: auto;
+    max-block-size: min(72dvh, 430px);
+    border-radius: 18px;
+    z-index: 150;
+    box-shadow: 0 -10px 45px rgba(0, 0, 0, 0.92), 0 0 0 1px rgba(255, 255, 255, 0.14);
+  }
+
+  .cinema-player-viewport:not(.mobile-force-landscape):not(:fullscreen) .settings-popover::before {
+    content: "";
+    display: block;
+    width: 36px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.45);
+    margin: 8px auto 0;
   }
 
   /* Video Metadata & Actions below Player */
   .video-info-section {
-    padding: 14px 14px 40px;
+    padding: 14px max(14px, env(safe-area-inset-right, 0px)) max(40px, env(safe-area-inset-bottom, 0px), var(--tg-viewport-safe-area-inset-bottom, 0px)) max(14px, env(safe-area-inset-left, 0px));
     margin: 0;
   }
 
   .video-main-title {
-    font-size: 16.5px;
+    font-size: clamp(1rem, 0.95rem + 0.5vw, 1.15rem);
     line-height: 1.35;
   }
 
@@ -1827,12 +1956,12 @@ progress.splash-progress::-moz-progress-bar {
   }
 }
 
-/* Small mobile portrait screens (< 480px) */
-@media (max-width: 480px) {
+/* Small mobile portrait screens (< 400px, down to 320px) */
+@media (max-width: 400px) {
   .ctrl-btn {
-    padding: 5px;
-    min-width: 34px;
-    min-height: 34px;
+    padding: 4px;
+    min-inline-size: 36px;
+    min-block-size: var(--target-size);
   }
 
   .ctrl-pill-btn {
@@ -1840,22 +1969,21 @@ progress.splash-progress::-moz-progress-bar {
     font-size: 10.5px;
   }
 
-  .controls-left {
-    gap: 4px;
-  }
-
+  .controls-left,
   .controls-right {
-    gap: 4px;
+    gap: 1px;
   }
 
   .time-display {
-    font-size: 11px;
+    font-size: 10.5px;
+    margin-left: 2px;
   }
 
-  .settings-popover {
-    width: 230px;
+  .cinema-player-viewport.mobile-force-landscape .settings-popover,
+  .cinema-player-viewport:fullscreen .settings-popover {
+    width: 240px;
     right: 8px;
-    bottom: 48px;
+    bottom: 52px;
   }
 }
 
@@ -1931,6 +2059,7 @@ progress.splash-progress::-moz-progress-bar {
 }
 
 .playlist-section {
+  container: playlist / inline-size;
   margin-top: 20px;
   background: var(--cinema-surface);
   border: 1px solid var(--cinema-border);
@@ -1988,10 +2117,16 @@ progress.splash-progress::-moz-progress-bar {
   transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
 }
 
-.playlist-card:hover {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.28);
-  transform: translateY(-1px);
+@media (hover: hover) {
+  .playlist-card:hover {
+    background: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.28);
+    transform: translateY(-1px);
+  }
+}
+
+.playlist-card:active {
+  transform: scale(0.99);
 }
 
 .playlist-card[aria-current="true"] {
@@ -2083,7 +2218,21 @@ progress.splash-progress::-moz-progress-bar {
   border-radius: 4px;
 }
 
+@container playlist (inline-size < 480px) {
+  .playlist-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .playlist-thumb-wrap {
+    width: 96px;
+  }
+}
+
 @media (max-width: 600px) {
+  .playlist-section {
+    padding: 12px;
+  }
+
   .playlist-grid {
     grid-template-columns: 1fr;
   }
