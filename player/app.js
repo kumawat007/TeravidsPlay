@@ -2173,7 +2173,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (opts.workerFirst) {
         list.push({ url: proxied, isHls: false, isCors: true, raw: rawUrl });
       }
-      for (const pdMirror of ['pixeldrain.biz', 'pixeldrain.net', 'pixeldrain.dev', 'pixeldrain.nl', 'pixeldrain.com']) {
+      for (const pdMirror of ['pixeldrain.biz', 'pixeldrain.net', 'pixeldrain.dev', 'pixeldrain.nl', 'pixeldrain.tech', 'pixeldrain.com']) {
         const mUrl = `https://${pdMirror}/api/file/${fidSafe}`;
         list.push({ url: mUrl, isHls: false, isCors: false, raw: rawUrl });
       }
@@ -2311,6 +2311,39 @@ document.addEventListener('DOMContentLoaded', () => {
     stopPosterFrameCapture();
     videoElement.preload = 'auto';
 
+    // When free Pixeldrain direct mirrors lead the queue, race a fast CORS HEAD probe to skip ISP-blocked mirrors immediately
+    const pdDirectMirrors = hasPixeldrainCandidate && deduped[0] && !deduped[0].url.startsWith(WORKER_BASE)
+      ? deduped.filter((c) => !c.url.startsWith(WORKER_BASE) && c.url.includes('/api/file/'))
+      : [];
+    if (pdDirectMirrors.length > 1 && typeof AbortController !== 'undefined' && typeof Promise.any === 'function') {
+      const raceGen = ++activeLoadGen;
+      const raceCtrl = new AbortController();
+      const raceTimer = setTimeout(() => raceCtrl.abort(), 3800);
+      loader.classList.remove('hidden');
+      loaderText.textContent = 'Selecting fastest mirror...';
+      Promise.any(
+        pdDirectMirrors.map((cand) =>
+          fetch(cand.url, { method: 'HEAD', mode: 'cors', signal: raceCtrl.signal }).then((resp) => {
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            return cand;
+          })
+        )
+      )
+        .then((fastestCand) => {
+          clearTimeout(raceTimer);
+          raceCtrl.abort();
+          if (raceGen !== activeLoadGen) return;
+          playbackQueue = dedupeCandidates([fastestCand, ...deduped]);
+          advancePlaybackCandidate();
+        })
+        .catch(() => {
+          clearTimeout(raceTimer);
+          if (raceGen !== activeLoadGen) return;
+          advancePlaybackCandidate();
+        });
+      return;
+    }
+
     advancePlaybackCandidate();
   }
 
@@ -2412,7 +2445,7 @@ document.addEventListener('DOMContentLoaded', () => {
         });
       }
       if (desiredAutoPlay && isChannelUnlocked) {
-        const initTimeoutMs = candidateIdx + 1 < playbackQueue.length ? 26000 : 35000;
+        const initTimeoutMs = candidateIdx + 1 < playbackQueue.length ? (hasPixeldrainCandidate ? 35000 : 26000) : 38000;
         scheduleStallFallback(initTimeoutMs, true);
         videoElement.play().catch((err) => {
           updatePlayIcons();
