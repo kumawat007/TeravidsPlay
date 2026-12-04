@@ -214,6 +214,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const errorHeading = document.getElementById('errorHeading');
   const errorMsg = document.getElementById('errorMsg');
   const retryBtn = document.getElementById('retryBtn');
+  const errorSourceBtn = document.getElementById('errorSourceBtn');
   const externalChannelBtn = document.getElementById('externalChannelBtn');
 
   // Below-player metadata, playlist & external actions
@@ -2212,6 +2213,32 @@ document.addEventListener('DOMContentLoaded', () => {
   let lastCandidateStartAt = 0;
   let lastMediaProgressAt = 0;
   let lastBufferedEnd = 0;
+  let midBufferingCount = 0;
+  let slowRouteTipShown = false;
+
+  function getPixeldrainViewerUrl() {
+    const pdDomains = ['pixeldrain.com', 'pixeldrain.net', 'pixeldrain.biz', 'pixeldrain.dev', 'pixeldrain.nl', 'pixeldrain.tech'];
+    const token = String(resolvedSurl || vId || '').trim();
+    if (/^pd_[A-Za-z0-9_-]{4,32}$/.test(token)) {
+      return `https://pixeldrain.net/u/${encodeURIComponent(token.slice(3))}`;
+    }
+    if (/^pl_[A-Za-z0-9_-]{4,32}$/.test(token)) {
+      return `https://pixeldrain.net/l/${encodeURIComponent(token.slice(3))}`;
+    }
+    for (const cand of [playbackQueue[0]?.raw, playbackQueue[0]?.url, streamUrl, resolveInput]) {
+      if (!cand) continue;
+      try {
+        const u = new URL(cand);
+        if (hostMatchesList(u.hostname, pdDomains)) {
+          const mf = u.pathname.match(/^\/(?:u|api\/file)\/([a-zA-Z0-9_-]{4,32})(?:\.[a-z0-9]{2,5})?\/?$/i);
+          if (mf) return `https://pixeldrain.net/u/${encodeURIComponent(mf[1])}`;
+          const ml = u.pathname.match(/^\/(?:l|api\/list)\/([a-zA-Z0-9_-]{4,32})\/?$/i);
+          if (ml) return `https://pixeldrain.net/l/${encodeURIComponent(ml[1])}`;
+        }
+      } catch (e) {}
+    }
+    return '';
+  }
 
   function clearStallWatchdog() {
     if (stallWatchdogTimer) {
@@ -2243,7 +2270,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
       if (requireNoMetadata) {
         if (videoElement.readyState === 0 && !videoElement.error) {
-          if (hasProgressSinceStart && sinceProgress < 12000 && elapsedInit < 75000) {
+          if (hasProgressSinceStart && sinceProgress < 10000 && elapsedInit < 75000) {
             scheduleStallFallback(6000, true);
             return;
           }
@@ -2303,6 +2330,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const deduped = dedupeCandidates(candidates);
     lastMediaErrorCode = 0;
     lastStallTimeout = false;
+    slowRouteTipShown = false;
     hasPixeldrainCandidate = deduped.some((c) => {
       try {
         const h = new URL(c?.raw || c?.url || '').hostname.toLowerCase();
@@ -2347,6 +2375,7 @@ document.addEventListener('DOMContentLoaded', () => {
     lastCandidateStartAt = Date.now();
     lastMediaProgressAt = lastCandidateStartAt;
     lastBufferedEnd = 0;
+    midBufferingCount = 0;
     const { url, isHls, isCors } = cand;
     loader.classList.remove('hidden');
     loaderText.textContent = url.startsWith(WORKER_BASE)
@@ -2442,7 +2471,7 @@ document.addEventListener('DOMContentLoaded', () => {
         });
       }
       if (desiredAutoPlay && isChannelUnlocked) {
-        scheduleStallFallback(12000, true);
+        scheduleStallFallback(8000, true);
         videoElement.play().catch((err) => {
           updatePlayIcons();
           if (videoElement.paused || err?.name === 'NotAllowedError') {
@@ -2482,7 +2511,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   videoElement.addEventListener('play', () => {
     if (isChannelUnlocked && !hlsInstance && videoElement.readyState === 0 && !stallWatchdogTimer) {
-      scheduleStallFallback(12000, true);
+      scheduleStallFallback(8000, true);
     }
   });
 
@@ -2506,9 +2535,14 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!isChannelUnlocked || videoElement.paused) return;
     if (videoElement.readyState === 0) {
       if (!stallWatchdogTimer) {
-        scheduleStallFallback(12000, true);
+        scheduleStallFallback(8000, true);
       }
       return;
+    }
+    midBufferingCount++;
+    if (midBufferingCount >= 2 && !slowRouteTipShown) {
+      slowRouteTipShown = true;
+      showToast('🐢 Slow route — pause 30s to pre-buffer, or try 1.1.1.1 WARP');
     }
     clearStallWatchdog();
     if (candidateIdx + 1 < playbackQueue.length) {
@@ -2519,7 +2553,7 @@ document.addEventListener('DOMContentLoaded', () => {
   videoElement.addEventListener('stalled', () => {
     if (!isChannelUnlocked || hlsInstance || videoElement.paused) return;
     if (videoElement.readyState === 0) {
-      if (!stallWatchdogTimer) scheduleStallFallback(12000, true);
+      if (!stallWatchdogTimer) scheduleStallFallback(8000, true);
       return;
     }
     if (videoElement.readyState < 3 && candidateIdx + 1 < playbackQueue.length) {
@@ -2547,6 +2581,15 @@ document.addEventListener('DOMContentLoaded', () => {
     loader.classList.add('hidden');
     errorHeading.textContent = heading;
     errorMsg.textContent = message;
+    if (errorSourceBtn) {
+      const pdViewer = hasPixeldrainCandidate ? getPixeldrainViewerUrl() : '';
+      if (pdViewer && isSafeHttpUrl(pdViewer)) {
+        errorSourceBtn.href = pdViewer;
+        errorSourceBtn.style.display = 'inline-flex';
+      } else {
+        errorSourceBtn.style.display = 'none';
+      }
+    }
     errorOverlay.style.display = 'flex';
   }
 
