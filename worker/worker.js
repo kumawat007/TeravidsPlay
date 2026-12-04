@@ -1184,7 +1184,7 @@ async function resolvePixeldrainLink(pixeldrainUrl, env = {}, ctx = null, bypass
         message:
           data.availability_message ||
           (needsKey
-            ? "Pixeldrain free hotlink/rate limit reached for this file. Configure PIXELDRAIN_API_KEY or open on pixeldrain.com."
+            ? "This stream is temporarily busy on this route. Please try again shortly or check @teravidsplayer."
             : `Pixeldrain file unavailable (${data.availability}).`),
         partial_metadata: {
           title: fname || `Pixeldrain Video ${target.id}`,

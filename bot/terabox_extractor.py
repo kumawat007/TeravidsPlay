@@ -928,7 +928,7 @@ class TeraBoxExtractor:
                     "thumbnail": thumb_u,
                     "fallback_thumbnail": fallback_thumb_u,
                     "message": data.get("availability_message") or (
-                        "Pixeldrain free hotlink/rate limit reached. Configure PIXELDRAIN_API_KEY or open on pixeldrain.com."
+                        "This stream is temporarily busy on this route. Please try again shortly or check @teravidsplayer."
                         if needs_key else f"Pixeldrain file unavailable ({data.get('availability')})."
                     ),
                 }

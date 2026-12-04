@@ -214,7 +214,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const errorHeading = document.getElementById('errorHeading');
   const errorMsg = document.getElementById('errorMsg');
   const retryBtn = document.getElementById('retryBtn');
-  const errorSourceBtn = document.getElementById('errorSourceBtn');
   const externalChannelBtn = document.getElementById('externalChannelBtn');
 
   // Below-player metadata, playlist & external actions
@@ -2216,30 +2215,6 @@ document.addEventListener('DOMContentLoaded', () => {
   let midBufferingCount = 0;
   let slowRouteTipShown = false;
 
-  function getPixeldrainViewerUrl() {
-    const pdDomains = ['pixeldrain.com', 'pixeldrain.net', 'pixeldrain.biz', 'pixeldrain.dev', 'pixeldrain.nl', 'pixeldrain.tech'];
-    const token = String(resolvedSurl || vId || '').trim();
-    if (/^pd_[A-Za-z0-9_-]{4,32}$/.test(token)) {
-      return `https://pixeldrain.net/u/${encodeURIComponent(token.slice(3))}`;
-    }
-    if (/^pl_[A-Za-z0-9_-]{4,32}$/.test(token)) {
-      return `https://pixeldrain.net/l/${encodeURIComponent(token.slice(3))}`;
-    }
-    for (const cand of [playbackQueue[0]?.raw, playbackQueue[0]?.url, streamUrl, resolveInput]) {
-      if (!cand) continue;
-      try {
-        const u = new URL(cand);
-        if (hostMatchesList(u.hostname, pdDomains)) {
-          const mf = u.pathname.match(/^\/(?:u|api\/file)\/([a-zA-Z0-9_-]{4,32})(?:\.[a-z0-9]{2,5})?\/?$/i);
-          if (mf) return `https://pixeldrain.net/u/${encodeURIComponent(mf[1])}`;
-          const ml = u.pathname.match(/^\/(?:l|api\/list)\/([a-zA-Z0-9_-]{4,32})\/?$/i);
-          if (ml) return `https://pixeldrain.net/l/${encodeURIComponent(ml[1])}`;
-        }
-      } catch (e) {}
-    }
-    return '';
-  }
-
   function clearStallWatchdog() {
     if (stallWatchdogTimer) {
       clearTimeout(stallWatchdogTimer);
@@ -2305,18 +2280,18 @@ document.addEventListener('DOMContentLoaded', () => {
     if (candidateIdx >= playbackQueue.length) {
       if (hasPixeldrainCandidate) {
         showError(
-          lastStallTimeout ? 'Pixeldrain Timed Out (MOOV / ISP)' : 'Pixeldrain Network / Hotlink Error',
-          'Pixeldrain mirrors were blocked/slow on this network (or Worker PIXELDRAIN_API_KEY is on a Free account and got 403 hotlink protection). Try Cloudflare WARP (1.1.1.1) or use a paid Pro/Prepaid key.'
+          lastStallTimeout ? 'Stream Buffering Timed Out' : 'Stream Route Busy',
+          'This video host is responding too slowly on your current connection. Tap Try Again below or check @teravidsplayer for updates.'
         );
       } else if (lastStallTimeout || lastMediaErrorCode === 2) {
         showError(
-          'Host Timed Out / Too Slow',
-          'This video host timed out while buffering or seeking metadata (common on large non-faststart MP4s on ImgBasket). Try again or re-mux with faststart.'
+          'Stream Timed Out',
+          'The video stream took too long to load on this connection. Tap Try Again below or check @teravidsplayer.'
         );
       } else if (lastMediaErrorCode === 4) {
         showError(
-          'Format or Host Seek Error',
-          'Could not load stream: either the host timed out seeking MP4 metadata (moov atom) or your browser cannot decode the codec (e.g. HEVC/H.265). Try H.264/AAC MP4.'
+          'Stream Playback Error',
+          'Could not load this video stream right now. Tap Try Again below or check @teravidsplayer.'
         );
       } else {
         showError('Playback Interrupted', 'Unable to decode video stream right now. Tap Try Again or check @teravidsplayer.');
@@ -2542,7 +2517,7 @@ document.addEventListener('DOMContentLoaded', () => {
     midBufferingCount++;
     if (midBufferingCount >= 2 && !slowRouteTipShown) {
       slowRouteTipShown = true;
-      showToast('🐢 Slow route — pause 30s to pre-buffer, or try 1.1.1.1 WARP');
+      showToast('🐢 Slow network — pause 30s to pre-buffer ahead');
     }
     clearStallWatchdog();
     if (candidateIdx + 1 < playbackQueue.length) {
@@ -2581,15 +2556,6 @@ document.addEventListener('DOMContentLoaded', () => {
     loader.classList.add('hidden');
     errorHeading.textContent = heading;
     errorMsg.textContent = message;
-    if (errorSourceBtn) {
-      const pdViewer = hasPixeldrainCandidate ? getPixeldrainViewerUrl() : '';
-      if (pdViewer && isSafeHttpUrl(pdViewer)) {
-        errorSourceBtn.href = pdViewer;
-        errorSourceBtn.style.display = 'inline-flex';
-      } else {
-        errorSourceBtn.style.display = 'none';
-      }
-    }
     errorOverlay.style.display = 'flex';
   }
 
@@ -2919,12 +2885,8 @@ document.addEventListener('DOMContentLoaded', () => {
         syncChannelLink();
         const isPixeldrain = data.platform === 'pixeldrain';
         showError(
-          isPixeldrain ? 'Pixeldrain Rate Limit / Auth Required' : 'DiskWala Auth Required',
-          data.message || (
-            isPixeldrain
-              ? 'Pixeldrain free hotlink/rate limit reached for this file. Configure PIXELDRAIN_API_KEY or try Qu.ax / Catbox.moe / TeraBox.'
-              : 'DiskWala restricts web streaming unless authenticated DiskWala API credentials are configured on the server.'
-          )
+          isPixeldrain ? 'Stream Temporarily Busy' : 'Source Temporarily Unavailable',
+          data.message || 'This stream is temporarily unavailable on this route. Tap Try Again or check @teravidsplayer.'
         );
         return;
       }
