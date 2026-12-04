@@ -2173,7 +2173,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (opts.workerFirst) {
         list.push({ url: proxied, isHls: false, isCors: true, raw: rawUrl });
       }
-      for (const pdMirror of ['pixeldrain.biz', 'pixeldrain.net', 'pixeldrain.dev', 'pixeldrain.nl', 'pixeldrain.tech', 'pixeldrain.com']) {
+      for (const pdMirror of ['pixeldrain.biz', 'pixeldrain.net', 'pixeldrain.dev', 'pixeldrain.nl', 'pixeldrain.com']) {
         const mUrl = `https://${pdMirror}/api/file/${fidSafe}`;
         list.push({ url: mUrl, isHls: false, isCors: false, raw: rawUrl });
       }
@@ -2209,6 +2209,9 @@ document.addEventListener('DOMContentLoaded', () => {
   let lastMediaErrorCode = 0;
   let lastStallTimeout = false;
   let hasPixeldrainCandidate = false;
+  let lastCandidateStartAt = 0;
+  let lastMediaProgressAt = 0;
+  let lastBufferedEnd = 0;
 
   function clearStallWatchdog() {
     if (stallWatchdogTimer) {
@@ -2217,13 +2220,33 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function scheduleStallFallback(delayMs = 8000, requireNoMetadata = false) {
+  function recordMediaProgress() {
+    const now = Date.now();
+    lastMediaProgressAt = now;
+    try {
+      if (videoElement.buffered && videoElement.buffered.length > 0) {
+        const end = videoElement.buffered.end(videoElement.buffered.length - 1);
+        if (end > lastBufferedEnd) lastBufferedEnd = end;
+      }
+    } catch (e) {}
+  }
+
+  function scheduleStallFallback(delayMs = 10000, requireNoMetadata = false) {
     clearStallWatchdog();
     const watchGen = activeLoadGen;
     stallWatchdogTimer = setTimeout(() => {
       if (watchGen !== activeLoadGen || videoElement.paused) return;
+      const now = Date.now();
+      const sinceProgress = now - lastMediaProgressAt;
+      const elapsedInit = now - lastCandidateStartAt;
+      const hasProgressSinceStart = lastMediaProgressAt > lastCandidateStartAt;
+
       if (requireNoMetadata) {
         if (videoElement.readyState === 0 && !videoElement.error) {
+          if (hasProgressSinceStart && sinceProgress < 12000 && elapsedInit < 75000) {
+            scheduleStallFallback(6000, true);
+            return;
+          }
           lastStallTimeout = true;
           if (candidateIdx + 1 < playbackQueue.length) {
             desiredResumeTime = videoElement.currentTime || 0;
@@ -2237,6 +2260,10 @@ document.addEventListener('DOMContentLoaded', () => {
         videoElement.readyState < 3 &&
         candidateIdx + 1 < playbackQueue.length
       ) {
+        if (sinceProgress < 10000) {
+          scheduleStallFallback(5000, false);
+          return;
+        }
         lastStallTimeout = true;
         desiredResumeTime = videoElement.currentTime || 0;
         showToast('⚡ Switching to faster route...');
@@ -2311,45 +2338,15 @@ document.addEventListener('DOMContentLoaded', () => {
     stopPosterFrameCapture();
     videoElement.preload = 'auto';
 
-    // When free Pixeldrain direct mirrors lead the queue, race a fast CORS HEAD probe to skip ISP-blocked mirrors immediately
-    const pdDirectMirrors = hasPixeldrainCandidate && deduped[0] && !deduped[0].url.startsWith(WORKER_BASE)
-      ? deduped.filter((c) => !c.url.startsWith(WORKER_BASE) && c.url.includes('/api/file/'))
-      : [];
-    if (pdDirectMirrors.length > 1 && typeof AbortController !== 'undefined' && typeof Promise.any === 'function') {
-      const raceGen = ++activeLoadGen;
-      const raceCtrl = new AbortController();
-      const raceTimer = setTimeout(() => raceCtrl.abort(), 3800);
-      loader.classList.remove('hidden');
-      loaderText.textContent = 'Selecting fastest mirror...';
-      Promise.any(
-        pdDirectMirrors.map((cand) =>
-          fetch(cand.url, { method: 'HEAD', mode: 'cors', signal: raceCtrl.signal }).then((resp) => {
-            if (!resp.ok) throw new Error('HTTP ' + resp.status);
-            return cand;
-          })
-        )
-      )
-        .then((fastestCand) => {
-          clearTimeout(raceTimer);
-          raceCtrl.abort();
-          if (raceGen !== activeLoadGen) return;
-          playbackQueue = dedupeCandidates([fastestCand, ...deduped]);
-          advancePlaybackCandidate();
-        })
-        .catch(() => {
-          clearTimeout(raceTimer);
-          if (raceGen !== activeLoadGen) return;
-          advancePlaybackCandidate();
-        });
-      return;
-    }
-
     advancePlaybackCandidate();
   }
 
   function loadCandidate(cand) {
     clearStallWatchdog();
     const gen = ++activeLoadGen;
+    lastCandidateStartAt = Date.now();
+    lastMediaProgressAt = lastCandidateStartAt;
+    lastBufferedEnd = 0;
     const { url, isHls, isCors } = cand;
     loader.classList.remove('hidden');
     loaderText.textContent = url.startsWith(WORKER_BASE)
@@ -2445,8 +2442,7 @@ document.addEventListener('DOMContentLoaded', () => {
         });
       }
       if (desiredAutoPlay && isChannelUnlocked) {
-        const initTimeoutMs = candidateIdx + 1 < playbackQueue.length ? (hasPixeldrainCandidate ? 35000 : 26000) : 38000;
-        scheduleStallFallback(initTimeoutMs, true);
+        scheduleStallFallback(12000, true);
         videoElement.play().catch((err) => {
           updatePlayIcons();
           if (videoElement.paused || err?.name === 'NotAllowedError') {
@@ -2474,7 +2470,11 @@ document.addEventListener('DOMContentLoaded', () => {
     startCandidateQueue(buildCandidatesForSingleUrl(url));
   }
 
+  videoElement.addEventListener('progress', recordMediaProgress);
+  videoElement.addEventListener('loadedmetadata', recordMediaProgress);
+
   videoElement.addEventListener('loadeddata', () => {
+    recordMediaProgress();
     if (videoElement.paused) {
       loader.classList.add('hidden');
     }
@@ -2482,8 +2482,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   videoElement.addEventListener('play', () => {
     if (isChannelUnlocked && !hlsInstance && videoElement.readyState === 0 && !stallWatchdogTimer) {
-      const initTimeoutMs = candidateIdx + 1 < playbackQueue.length ? 11000 : 22000;
-      scheduleStallFallback(initTimeoutMs, true);
+      scheduleStallFallback(12000, true);
     }
   });
 
@@ -2504,20 +2503,27 @@ document.addEventListener('DOMContentLoaded', () => {
   videoElement.addEventListener('waiting', () => {
     loaderText.textContent = 'Buffering stream...';
     loader.classList.remove('hidden');
+    if (!isChannelUnlocked || videoElement.paused) return;
+    if (videoElement.readyState === 0) {
+      if (!stallWatchdogTimer) {
+        scheduleStallFallback(12000, true);
+      }
+      return;
+    }
     clearStallWatchdog();
-    if (isChannelUnlocked && !videoElement.paused && candidateIdx + 1 < playbackQueue.length) {
-      scheduleStallFallback(8000, false);
-    } else if (isChannelUnlocked && !videoElement.paused && videoElement.readyState === 0) {
-      scheduleStallFallback(20000, true);
+    if (candidateIdx + 1 < playbackQueue.length) {
+      scheduleStallFallback(10000, false);
     }
   });
 
   videoElement.addEventListener('stalled', () => {
     if (!isChannelUnlocked || hlsInstance || videoElement.paused) return;
+    if (videoElement.readyState === 0) {
+      if (!stallWatchdogTimer) scheduleStallFallback(12000, true);
+      return;
+    }
     if (videoElement.readyState < 3 && candidateIdx + 1 < playbackQueue.length) {
-      if (!stallWatchdogTimer) scheduleStallFallback(9000, false);
-    } else if (videoElement.readyState === 0 && !stallWatchdogTimer) {
-      scheduleStallFallback(20000, true);
+      if (!stallWatchdogTimer) scheduleStallFallback(10000, false);
     }
   });
 
