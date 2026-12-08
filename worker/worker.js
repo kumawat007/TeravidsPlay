@@ -577,8 +577,13 @@ function getNdusPool(env = {}) {
       if (cleaned) candidates.push(cleaned);
     }
   }
-  const single = cleanSingleNdus(env.NDUS_COOKIE || "");
-  if (single) candidates.push(single);
+  const rawSingle = String(env.NDUS_COOKIE || "");
+  if (rawSingle) {
+    for (const part of rawSingle.split(/[\r\n,]+/)) {
+      const cleaned = cleanSingleNdus(part);
+      if (cleaned) candidates.push(cleaned);
+    }
+  }
   for (let i = 1; i <= 15; i += 1) {
     const nth = cleanSingleNdus(env[`NDUS_COOKIE_${i}`] || "");
     if (nth) candidates.push(nth);
@@ -927,6 +932,7 @@ async function resolveTeraBoxWithAccountCookie(shareToken, shortToken, dirPath, 
       if (infoData.timestamp) timestamp = String(infoData.timestamp);
       if (infoData.shareid) shareid = String(infoData.shareid);
       if (infoData.uk) uk = String(infoData.uk);
+      if (infoData.randsk && !jar.get("randsk")) jar.set("randsk", String(infoData.randsk));
       if (Array.isArray(infoData.list) && infoData.list.length > 0 && !dirPath) {
         rawItems = infoData.list;
       }
@@ -985,6 +991,9 @@ async function resolveTeraBoxWithAccountCookie(shareToken, shortToken, dirPath, 
         }
         if (listData.share_id && !shareid) shareid = String(listData.share_id);
         if (listData.uk && !uk) uk = String(listData.uk);
+        if ((listData.sekey || listData.randsk) && !jar.get("randsk")) {
+          jar.set("randsk", String(listData.sekey || listData.randsk));
+        }
         if (Array.isArray(listData.list) && listData.list.length > 0) {
           rawItems = listData.list;
         }
@@ -2049,6 +2058,7 @@ async function resolveTeraBoxStream(surlOrUrl, env = {}, ctx = null, bypassCache
 
   const debugLogs = [];
   const ndusPool = getNdusPool(env);
+  let poolMetaFallback = null;
   if (ndusPool.length > 0) {
     const startIdx = hashTokenSeed(shareToken) % ndusPool.length;
     const healthySlots = [];
@@ -2104,6 +2114,9 @@ async function resolveTeraBoxStream(surlOrUrl, env = {}, ctx = null, bypassCache
           } catch (e) {}
         }
         return poolResult;
+      }
+      if (!poolMetaFallback && attempt.success && Array.isArray(attempt.videos) && attempt.videos.length > 0) {
+        poolMetaFallback = attempt.videos;
       }
     }
   }
@@ -2241,6 +2254,24 @@ async function resolveTeraBoxStream(surlOrUrl, env = {}, ctx = null, bypassCache
           thumbnailUrl: lead.thumbnailUrl || "",
         },
       } : {}),
+    };
+  }
+
+  if (poolMetaFallback && poolMetaFallback.length > 0) {
+    const lead = poolMetaFallback[0] || {};
+    return {
+      success: true,
+      surl: shareToken,
+      dirPath,
+      videos: poolMetaFallback,
+      metadata_only: true,
+      message: "TeraBox upstream verification blocked stream URL extraction right now.",
+      partial_metadata: {
+        title: lead.title || "TeraBox Video",
+        size: Number(lead.size || 0),
+        thumbnailUrl: lead.thumbnailUrl || "",
+      },
+      debug: debugLogs,
     };
   }
 

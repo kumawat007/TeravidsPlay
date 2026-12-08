@@ -265,7 +265,7 @@ def _host_needs_worker_first(target_url: str) -> bool:
     proxy_first_suffixes = (
         "replit.dev", "replit.app", "repl.co", "iteraplay.in", "iteraplay.com", "qzz.io",
         "1024terabox.com", "1024terabox.co", "1024tera.com", "1024tera.co", "terabox.com",
-        "terabox.app", "teraboxapp.com", "teraboxcdn.com", "diskwala.com", "bdydns.com", "baidupcs.com",
+        "terabox.app", "teraboxapp.com", "teraboxcdn.com", "terastaticc.com", "jomodns.com", "diskwala.com", "bdydns.com", "baidupcs.com", "bcebos.com", "bdycdn.com",
         "catbox.moe", "qu.ax", "uguu.se", "pixeldrain.com", "pixeldrain.net", "pixeldrain.biz", "pixeldrain.dev", "pixeldrain.nl", "pixeldrain.tech", "imgbasket.com", "archive.org",
         "r2.dev", "b-cdn.net", "cloudflarestorage.com",
     )
@@ -338,7 +338,7 @@ def _prefers_worker_first_media(target_url: str) -> bool:
     worker_first_media_suffixes = (
         "replit.dev", "replit.app", "repl.co", "iteraplay.in", "iteraplay.com", "qzz.io",
         "1024terabox.com", "1024terabox.co", "1024tera.com", "1024tera.co", "terabox.com",
-        "terabox.app", "teraboxapp.com", "teraboxcdn.com", "diskwala.com", "bdydns.com", "baidupcs.com",
+        "terabox.app", "teraboxapp.com", "teraboxcdn.com", "terastaticc.com", "jomodns.com", "diskwala.com", "bdydns.com", "baidupcs.com", "bcebos.com", "bdycdn.com",
         "r2.dev", "b-cdn.net", "cloudflarestorage.com",
     )
     return any(host == s or host.endswith("." + s) for s in worker_first_media_suffixes)
@@ -348,7 +348,7 @@ _FRAME_CACHE: Dict[str, Tuple[float, bytes]] = {}
 _FRAME_CACHE_LOCK = threading.Lock()
 
 
-def extract_video_frame_bytes(stream_url: str, hls_url: str = "") -> Optional[io.BytesIO]:
+def extract_video_frame_bytes(stream_url: str, hls_url: str = "", cookie_slot: Optional[int] = None) -> Optional[io.BytesIO]:
     """
     Extracts a real JPEG preview frame directly from the video stream via HTTP Range seeking.
     Never generates fake/random stock photos; returns None if extraction is unsupported or times out.
@@ -356,9 +356,10 @@ def extract_video_frame_bytes(stream_url: str, hls_url: str = "") -> Optional[io
     media_url = stream_url or hls_url
     if not media_url or not media_url.startswith("http"):
         return None
+    cache_key = f"{media_url}#ck={cookie_slot}" if isinstance(cookie_slot, int) and cookie_slot >= 0 else media_url
     now_ts = time.time()
     with _FRAME_CACHE_LOCK:
-        cached = _FRAME_CACHE.get(media_url)
+        cached = _FRAME_CACHE.get(cache_key)
         if cached and (now_ts - cached[0]) < 120:
             bio_cached = io.BytesIO(cached[1])
             bio_cached.name = "preview.jpg"
@@ -373,7 +374,8 @@ def extract_video_frame_bytes(stream_url: str, hls_url: str = "") -> Optional[io
         return None
 
     has_worker = bool(extractor.worker_url) and not media_url.startswith(extractor.worker_url)
-    proxied_url = f"{extractor.worker_url}/?url={urllib.parse.quote(media_url, safe='')}" if has_worker else ""
+    ck_suffix = f"&ck={cookie_slot}" if isinstance(cookie_slot, int) and 0 <= cookie_slot <= 64 else ""
+    proxied_url = f"{extractor.worker_url}/?url={urllib.parse.quote(media_url, safe='')}{ck_suffix}" if has_worker else ""
     if has_worker and _prefers_worker_first_media(media_url):
         target_urls = [proxied_url, media_url]
     elif has_worker and _host_needs_worker_first(media_url):
@@ -700,6 +702,7 @@ def publish_card(
     fallback_thumb: str = "",
     stream_url: str = "",
     allow_frame_capture: bool = True,
+    cookie_slot: Optional[int] = None,
 ):
     """Sends formatted video card with REAL video thumbnail or captured frame (zero random stock photos)."""
     safe_title = html.escape(title[:120])
@@ -720,7 +723,7 @@ def publish_card(
 
         # 2. Extract real video frame if CDN provided no thumbnail (e.g. Catbox / direct MP4 links)
         if img_bio is None and allow_frame_capture and stream_url:
-            img_bio = extract_video_frame_bytes(stream_url)
+            img_bio = extract_video_frame_bytes(stream_url, cookie_slot=cookie_slot)
             owns_bio = img_bio is not None
 
         if img_bio:
@@ -768,21 +771,21 @@ def _prefetch_thumbnails(videos: List[Dict[str, Any]]) -> Dict[int, Optional[io.
     """Concurrently fetches real thumbnails (with backup URL & small-batch frame fallback) for folders."""
     results: Dict[int, Optional[io.BytesIO]] = {}
     targets = [
-        (i, v.get("thumbnail") or "", v.get("fallback_thumbnail") or "", v.get("stream_url") or v.get("hls_url") or "")
+        (i, v.get("thumbnail") or "", v.get("fallback_thumbnail") or "", v.get("stream_url") or v.get("hls_url") or "", v.get("cookie_slot"))
         for i, v in enumerate(videos)
         if v.get("thumbnail") or v.get("fallback_thumbnail") or (len(videos) <= 3 and (v.get("stream_url") or v.get("hls_url")))
     ]
     if not targets:
         return results
 
-    def _fetch_one(t_url: str, b_url: str, s_url: str) -> Optional[io.BytesIO]:
+    def _fetch_one(t_url: str, b_url: str, s_url: str, ck_slot: Optional[int]) -> Optional[io.BytesIO]:
         bio = download_image_bytes(t_url, fallback_url=b_url)
         if bio is None and len(videos) <= 3 and s_url:
-            bio = extract_video_frame_bytes(s_url)
+            bio = extract_video_frame_bytes(s_url, cookie_slot=ck_slot)
         return bio
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(5, len(targets))) as ex:
-        fut_map = {ex.submit(_fetch_one, t_u, b_u, s_u): idx for idx, t_u, b_u, s_u in targets}
+        fut_map = {ex.submit(_fetch_one, t_u, b_u, s_u, ck_s): idx for idx, t_u, b_u, s_u, ck_s in targets}
         for fut in concurrent.futures.as_completed(fut_map):
             idx = fut_map[fut]
             try:
@@ -840,6 +843,7 @@ def publish_resolved_bundle(chat_id, data: Dict[str, Any], title_hint: str = "")
             fallback_thumb=backup_thumb,
             stream_url=stream_url,
             allow_frame_capture=True,
+            cookie_slot=vid.get("cookie_slot"),
         )
         return 1
 
@@ -876,6 +880,7 @@ def publish_resolved_bundle(chat_id, data: Dict[str, Any], title_hint: str = "")
             fallback_thumb=publish_subset[0].get("fallback_thumbnail") or "",
             stream_url=publish_subset[0].get("stream_url") or publish_subset[0].get("hls_url") or "",
             allow_frame_capture=len(publish_subset) <= 3,
+            cookie_slot=publish_subset[0].get("cookie_slot"),
         )
 
         sent_count = 1
@@ -912,6 +917,7 @@ def publish_resolved_bundle(chat_id, data: Dict[str, Any], title_hint: str = "")
                 fallback_thumb=item_backup,
                 stream_url=item_stream,
                 allow_frame_capture=len(publish_subset) <= 3,
+                cookie_slot=vid.get("cookie_slot"),
             )
             sent_count += 1
 

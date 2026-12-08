@@ -1689,7 +1689,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (opt.url) {
       const resumeAt = videoElement.currentTime || 0;
       const wasPlaying = !videoElement.paused;
-      const candidates = buildCandidatesForSingleUrl(opt.url, { workerFirst: Boolean(opt.workerFirst) });
+      const candidates = buildCandidatesForSingleUrl(opt.url, { workerFirst: Boolean(opt.workerFirst), cookieSlot: opt.cookieSlot });
       startCandidateQueue(candidates, resumeAt, wasPlaying);
       showToast(`Quality: ${opt.label}`);
     }
@@ -2810,7 +2810,13 @@ document.addEventListener('DOMContentLoaded', () => {
     for (const e of hlsEntries) {
       if (!seenQ.has(e.label)) {
         seenQ.add(e.label);
-        qualityList.push({ id: `q-${e.label}`, label: e.label, url: e.url });
+        qualityList.push({
+          id: `q-${e.label}`,
+          label: e.label,
+          url: e.url,
+          workerFirst: Boolean(vid.workerFirst),
+          cookieSlot: vid.cookieSlot,
+        });
       }
     }
     if (mp4Url) {
@@ -2834,7 +2840,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const allCandidates = [];
     for (const e of hlsEntries.slice(0, 2)) {
       if (typeof Hls !== 'undefined' && Hls.isSupported()) {
-        allCandidates.push(...buildCandidatesForSingleUrl(e.url, { cookieSlot: vid.cookieSlot }));
+        allCandidates.push(...buildCandidatesForSingleUrl(e.url, { workerFirst: Boolean(vid.workerFirst), cookieSlot: vid.cookieSlot }));
       }
     }
     if (mp4Url) {
@@ -2842,7 +2848,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     // Native HLS Safari fallback if Hls.js isn't supported
     if (allCandidates.length === 0 && hlsEntries[0]?.url) {
-      allCandidates.push(...buildCandidatesForSingleUrl(hlsEntries[0].url, { cookieSlot: vid.cookieSlot }));
+      allCandidates.push(...buildCandidatesForSingleUrl(hlsEntries[0].url, { workerFirst: Boolean(vid.workerFirst), cookieSlot: vid.cookieSlot }));
     }
 
     if (allCandidates.length === 0) {
