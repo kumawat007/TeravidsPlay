@@ -505,47 +505,43 @@ async function fetchAllowedPage(startUrl, options = {}, timeoutMs = 8000, maxRed
   throw new Error("Too many redirects");
 }
 
-/**
- * Queries www.terabox.app directly using sharing/link (with sharing/embed fallback) + share/list.
- */
-async function resolveViaTeraBoxApp(shortToken, env = {}) {
-  if (!shortToken) return null;
-  const ndus = (env.NDUS_COOKIE || "").trim();
-  const buildCookieHeader = (setCookie) => {
-    const pairs = [];
-    if (setCookie) {
-      for (const c of setCookie.split(/,(?=\s*[^;,\s]+=)/)) {
-        const kv = c.split(";")[0].trim();
-        if (kv) pairs.push(kv);
+function extractCookiesFromResponse(resp, ndus = "") {
+  const cookieMap = new Map();
+  try {
+    const rawList = typeof resp?.headers?.getSetCookie === "function"
+      ? resp.headers.getSetCookie()
+      : [];
+    const entries = rawList.length > 0
+      ? rawList
+      : (resp?.headers?.get("set-cookie") || "").split(/,(?=\s*[a-zA-Z0-9_-]+=)/);
+    for (const rawCookie of entries) {
+      const kv = String(rawCookie || "").split(";")[0].trim();
+      const eq = kv.indexOf("=");
+      if (eq > 0) {
+        cookieMap.set(kv.slice(0, eq).trim(), kv.slice(eq + 1).trim());
       }
     }
-    if (ndus && !pairs.some((p) => p.startsWith("ndus="))) {
-      pairs.push(`ndus=${ndus}`);
-      pairs.push("lang=en");
-    }
-    return pairs.join("; ");
-  };
+  } catch (e) {}
+  if (ndus && !cookieMap.has("ndus")) {
+    cookieMap.set("ndus", ndus);
+    cookieMap.set("lang", "en");
+  }
+  return Array.from(cookieMap.entries()).map(([k, v]) => `${k}=${v}`).join("; ");
+}
 
-  try {
-    let pageResp = await fetchWithTimeout(
-      `https://www.terabox.app/sharing/link?surl=${encodeURIComponent(shortToken)}`,
-      {
-        headers: {
-          "User-Agent": DEFAULT_UA,
-          "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-          "Accept-Language": "en-US,en;q=0.9",
-          ...(ndus ? { Cookie: `ndus=${ndus}; lang=en` } : {}),
-        },
-      },
-      5000
-    );
-    let setCookie = pageResp.ok ? (pageResp.headers.get("set-cookie") || "") : "";
-    let html = pageResp.ok ? await pageResp.text() : "";
-
-    // If sharing/link returned short JSON verification challenge, try sharing/embed for jsToken + session cookies
-    if (!pageResp.ok || html.length < 1000) {
-      const embedResp = await fetchWithTimeout(
-        `https://www.terabox.app/sharing/embed?surl=${encodeURIComponent(shortToken)}`,
+/**
+ * Queries 1024terabox / terabox.app directly using sharing/embed (anonymous session cookies + jsToken) + share/list + shorturlinfo.
+ */
+async function getTeraBoxEmbedSession(shortToken, ndus = "") {
+  const tryEmbedUrls = [
+    `https://www.1024terabox.com/sharing/embed?surl=${encodeURIComponent("1" + shortToken.replace(/^1(?=.{22,}$)/, ""))}`,
+    `https://www.terabox.app/sharing/embed?surl=${encodeURIComponent(shortToken)}`,
+    `https://www.terabox.app/sharing/link?surl=${encodeURIComponent(shortToken)}`,
+  ];
+  for (const pageUrl of tryEmbedUrls) {
+    try {
+      const resp = await fetchWithTimeout(
+        pageUrl,
         {
           headers: {
             "User-Agent": DEFAULT_UA,
@@ -556,23 +552,32 @@ async function resolveViaTeraBoxApp(shortToken, env = {}) {
         },
         5000
       );
-      if (embedResp.ok) {
-        pageResp = embedResp;
-        setCookie = embedResp.headers.get("set-cookie") || setCookie;
-        html = await embedResp.text();
+      const html = resp.ok ? await resp.text() : "";
+      const cookieHeader = extractCookiesFromResponse(resp, ndus);
+      let jsToken = "";
+      const fnEncodedMatch = html.match(/fn%28%22([^%"]+)%22%29/);
+      const fnPlainMatch = html.match(/fn\("([^"]+)"\)/);
+      if (fnEncodedMatch) jsToken = fnEncodedMatch[1];
+      else if (fnPlainMatch) jsToken = fnPlainMatch[1];
+      let logId = resp.headers.get("Logid") || "";
+      const logMatch = (html + resp.url).match(/dp-logid=([^&"'\s]+)/);
+      if (!logId && logMatch) logId = logMatch[1];
+
+      if (resp.ok && html.length >= 1000 && (jsToken || cookieHeader)) {
+        const origin = new URL(resp.url || pageUrl).origin;
+        return { origin, referer: resp.url || pageUrl, cookieHeader, jsToken, logId };
       }
-    }
-    if (!pageResp.ok || !html) return null;
+    } catch (e) {}
+  }
+  return null;
+}
 
-    let jsToken = "";
-    const fnEncodedMatch = html.match(/fn%28%22([^%"]+)%22%29/);
-    const fnPlainMatch = html.match(/fn\("([^"]+)"\)/);
-    if (fnEncodedMatch) jsToken = fnEncodedMatch[1];
-    else if (fnPlainMatch) jsToken = fnPlainMatch[1];
-
-    let logId = pageResp.headers.get("Logid") || "";
-    const logMatch = (html + pageResp.url).match(/dp-logid=([^&"'\s]+)/);
-    if (!logId && logMatch) logId = logMatch[1];
+async function resolveViaTeraBoxApp(shortToken, env = {}, embedSessionPromise = null) {
+  if (!shortToken) return null;
+  const ndus = (env.NDUS_COOKIE || "").trim();
+  try {
+    const sess = embedSessionPromise ? await embedSessionPromise : await getTeraBoxEmbedSession(shortToken, ndus);
+    if (!sess) return null;
 
     const fetchList = async (dirPath = "") => {
       const qs = new URLSearchParams({
@@ -584,24 +589,23 @@ async function resolveViaTeraBoxApp(shortToken, env = {}) {
         num: "50",
         order: "time",
         desc: "1",
-        site_referer: pageResp.url,
+        site_referer: sess.referer,
         shorturl: shortToken,
         root: dirPath ? "0" : "1",
       });
       if (dirPath) qs.set("dir", dirPath);
-      if (jsToken) qs.set("jsToken", jsToken);
-      if (logId) qs.set("dplogid", logId);
+      if (sess.jsToken) qs.set("jsToken", sess.jsToken);
+      if (sess.logId) qs.set("dplogid", sess.logId);
 
       const listHeaders = {
         "User-Agent": DEFAULT_UA,
-        "Referer": pageResp.url,
+        "Referer": sess.referer,
         "Accept": "application/json, text/plain, */*",
       };
-      const cookieHeader = buildCookieHeader(setCookie);
-      if (cookieHeader) listHeaders["Cookie"] = cookieHeader;
+      if (sess.cookieHeader) listHeaders["Cookie"] = sess.cookieHeader;
 
       const listResp = await fetchWithTimeout(
-        `https://www.terabox.app/share/list?${qs.toString()}`,
+        `${sess.origin}/share/list?${qs.toString()}`,
         { headers: listHeaders },
         5000
       );
@@ -630,7 +634,7 @@ async function resolveViaTeraBoxApp(shortToken, env = {}) {
       size: Number(item.size || 0),
       thumbnailUrl: thumb,
       stream_url: item.dlink || "",
-      source: "terabox.app",
+      source: sess.origin.includes("1024terabox") ? "1024terabox" : "terabox.app",
     };
   } catch (e) {
     return null;
@@ -667,9 +671,10 @@ function mapShareListVideos(list) {
 /**
  * Fetches full file/folder metadata via direct 1024terabox-family /share/list mirrors (works cleanly for folders & paths).
  */
-async function fetchShareListVideos(shortToken, dirPath = "", env = {}) {
+async function fetchShareListVideos(shortToken, dirPath = "", env = {}, embedSessionPromise = null) {
   if (!shortToken) return [];
   const ndus = (env.NDUS_COOKIE || "").trim();
+  const sess = embedSessionPromise ? await embedSessionPromise.catch(() => null) : null;
   const hosts = ["1024terabox.com", "teraboxapp.com", "teraboxlink.com"];
 
   const queryHostList = async (host, pathArg = "") => {
@@ -686,13 +691,16 @@ async function fetchShareListVideos(shortToken, dirPath = "", env = {}) {
       root: pathArg ? "0" : "1",
     });
     if (pathArg) qs.set("dir", pathArg);
+    if (sess?.jsToken) qs.set("jsToken", sess.jsToken);
+    if (sess?.logId) qs.set("dplogid", sess.logId);
 
     const headers = {
       "User-Agent": DEFAULT_UA,
-      "Referer": `https://${host}/`,
+      "Referer": (sess?.origin?.includes(host) ? sess.referer : `https://${host}/`),
       "Accept": "application/json, text/plain, */*",
     };
-    if (ndus) headers["Cookie"] = `ndus=${ndus}; lang=en`;
+    const cookieStr = sess?.cookieHeader || (ndus ? `ndus=${ndus}; lang=en` : "");
+    if (cookieStr) headers["Cookie"] = cookieStr;
 
     const resp = await fetchWithTimeout(`https://${host}/share/list?${qs.toString()}`, { headers }, 4500);
     if (!resp.ok) return null;
@@ -723,19 +731,22 @@ async function fetchShareListVideos(shortToken, dirPath = "", env = {}) {
   return [];
 }
 
-async function fetchShortUrlInfoMeta(shareToken, shortToken, fallbackThumb = "") {
+async function fetchShortUrlInfoMeta(shareToken, shortToken, fallbackThumb = "", embedSessionPromise = null) {
+  const sess = embedSessionPromise ? await embedSessionPromise.catch(() => null) : null;
   const tokenCandidates = [shareToken, shortToken].filter((v, idx, arr) => v && arr.indexOf(v) === idx);
   for (const tok of tokenCandidates) {
     try {
+      const qs = new URLSearchParams({ shorturl: tok, root: "1" });
+      if (sess?.jsToken) qs.set("jsToken", sess.jsToken);
+      const headers = {
+        "User-Agent": DEFAULT_UA,
+        "Referer": sess?.referer || "https://www.1024terabox.com/",
+        "Accept": "application/json",
+      };
+      if (sess?.cookieHeader) headers["Cookie"] = sess.cookieHeader;
       const infoResp = await fetchWithTimeout(
-        `https://1024terabox.com/api/shorturlinfo?shorturl=${encodeURIComponent(tok)}&root=1`,
-        {
-          headers: {
-            "User-Agent": DEFAULT_UA,
-            "Referer": "https://1024terabox.com/",
-            "Accept": "application/json",
-          },
-        },
+        `https://www.1024terabox.com/api/shorturlinfo?${qs.toString()}`,
+        { headers },
         4500
       );
       if (!infoResp.ok) continue;
@@ -1504,9 +1515,10 @@ async function resolveTeraBoxStream(surlOrUrl, env = {}, ctx = null, bypassCache
   }
 
   const debugLogs = [];
-  const shareListPromise = fetchShareListVideos(shortToken, dirPath, env);
-  const shortInfoPromise = fetchShortUrlInfoMeta(shareToken, shortToken);
-  const tbAppPromise = resolveViaTeraBoxApp(shortToken, env);
+  const embedSessionPromise = getTeraBoxEmbedSession(shortToken, (env.NDUS_COOKIE || "").trim());
+  const shareListPromise = fetchShareListVideos(shortToken, dirPath, env, embedSessionPromise);
+  const shortInfoPromise = fetchShortUrlInfoMeta(shareToken, shortToken, "", embedSessionPromise);
+  const tbAppPromise = resolveViaTeraBoxApp(shortToken, env, embedSessionPromise);
 
   const queryIteraplaySingle = async (candidate, timeoutMs = 8000) => {
     const controller = new AbortController();
@@ -1605,13 +1617,22 @@ async function resolveTeraBoxStream(surlOrUrl, env = {}, ctx = null, bypassCache
       : [];
 
   if (combinedVideos.length > 0) {
-    const hasPlayableStream = combinedVideos.some((v) => v && v.stream_url);
+    const hasPlayableStream = combinedVideos.some((v) => v && (v.stream_url || v.hls_url));
+    const lead = combinedVideos[0] || {};
     return {
       success: true,
       surl: shareToken,
       dirPath,
       videos: combinedVideos,
       metadata_only: !hasPlayableStream,
+      ...(!hasPlayableStream ? {
+        message: "TeraBox upstream resolver returned metadata only (stream URL blocked without session/verification).",
+        partial_metadata: {
+          title: lead.title || "TeraBox Video",
+          size: Number(lead.size || 0),
+          thumbnailUrl: lead.thumbnailUrl || "",
+        },
+      } : {}),
     };
   }
 
@@ -1636,6 +1657,7 @@ async function fetchAllowedUpstream(targetUrl, method = "GET", rangeHeader = nul
     upstreamHeaders.set("Range", cleanRange);
   }
 
+  const ndus = String(env.NDUS_COOKIE || "").trim();
   const applyCtxHeaders = (u) => {
     const { referer, origin, authHeader } = getContextualHeaders(u, env);
     if (referer) upstreamHeaders.set("Referer", referer);
@@ -1644,6 +1666,14 @@ async function fetchAllowedUpstream(targetUrl, method = "GET", rangeHeader = nul
     else upstreamHeaders.delete("Origin");
     if (authHeader) upstreamHeaders.set("Authorization", authHeader);
     else upstreamHeaders.delete("Authorization");
+    try {
+      const h = new URL(u).hostname.toLowerCase();
+      if (ndus && hostMatchesList(h, ["terabox.com", "1024terabox.com", "teraboxapp.com", "terabox.app", "1024tera.com", "baidupcs.com", "bdydns.com"])) {
+        upstreamHeaders.set("Cookie", `ndus=${ndus}; lang=en`);
+      } else {
+        upstreamHeaders.delete("Cookie");
+      }
+    } catch (e) {}
   };
 
   upstreamHeaders.set("User-Agent", DEFAULT_UA);

@@ -2902,7 +2902,16 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
       }
 
-      if (data && data.success && Array.isArray(data.videos) && data.videos.length > 0) {
+      const hasPlayableVideo =
+        data &&
+        Array.isArray(data.videos) &&
+        data.videos.some(
+          (v) =>
+            v &&
+            (v.original_quality_url || v.stream_url || v.mp4_url_fast || v.mp4_url_slow || v.fast_stream_url || v.hls_url)
+        );
+
+      if (data && data.success && !data.metadata_only && hasPlayableVideo) {
         playlistVideos = data.videos;
         if (data.dirPath) activeDirPath = data.dirPath;
         refreshGateDeepLink();
@@ -2923,7 +2932,12 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       // Even if stream extraction failed, display any partial metadata & preview thumbnail
-      const partial = data?.partial_metadata;
+      const firstMetaVid = Array.isArray(data?.videos) && data.videos.length > 0 ? data.videos[0] : null;
+      const partial = data?.partial_metadata || (firstMetaVid ? {
+        title: firstMetaVid.title,
+        size: firstMetaVid.size,
+        thumbnailUrl: firstMetaVid.thumbnailUrl,
+      } : null);
       if (partial) {
         if (partial.title) {
           topVideoTitle.textContent = partial.title;

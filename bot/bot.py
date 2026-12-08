@@ -1309,11 +1309,21 @@ def handle_private_post(message: types.Message):
                     )
                 continue
 
-            if not data.get("success") or (not data.get("videos") and data.get("metadata_only")):
-                safe_err = html.escape(str(data.get("message", "Could not resolve this link right now. Please try again.")))
+            resolved_videos = data.get("videos") or ([data] if (data.get("stream_url") or data.get("hls_url")) else [])
+            has_playable_stream = any(
+                isinstance(v, dict) and (v.get("stream_url") or v.get("hls_url"))
+                for v in resolved_videos
+            )
+            if not data.get("success") or data.get("metadata_only") or not has_playable_stream:
+                m_title = html.escape(str(data.get("title") or "Cloud Video"))
+                m_size = html.escape(str(data.get("size_formatted") or ""))
+                meta_line = f"🎬 <b>{m_title}</b>" + (f" ({m_size})" if m_size and m_size not in ("Unknown Size", "HD Stream") else "")
+                safe_err = html.escape(str(data.get("message", "Could not resolve a playable stream URL right now.")))
                 _reply_or_send(
                     message,
-                    f"⚠️ <b>Stream Temporarily Unavailable:</b>\n{safe_err}",
+                    f"⚠️ <b>Stream Temporarily Unavailable</b>\n\n{meta_line}\n{safe_err}\n\n"
+                    "💡 <b>Reliable Direct Hosts (No Cookie Needed):</b> <code>catbox.moe</code>, <code>qu.ax</code>, "
+                    "<code>litterbox</code>, <code>uguu.se</code>, ya direct <code>.mp4</code> / <code>.m3u8</code> (Bunny / R2) bhejein.",
                     parse_mode="HTML",
                 )
                 continue

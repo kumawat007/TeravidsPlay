@@ -1143,17 +1143,35 @@ class TeraBoxExtractor:
                     pv for pv in (_parse_edge_video_payload(v, "Cloudflare Edge Engine") for v in data["videos"])
                     if pv
                 ]
-                if parsed_videos:
-                    lead = parsed_videos[0]
+                playable_videos = [pv for pv in parsed_videos if pv.get("stream_url") or pv.get("hls_url")]
+                if playable_videos and not data.get("metadata_only"):
+                    lead = playable_videos[0]
                     logger.info(
-                        f"[TeraBoxExtractor] Resolved via Worker: {len(parsed_videos)} item(s), "
+                        f"[TeraBoxExtractor] Resolved via Worker: {len(playable_videos)} playable item(s), "
                         f"lead='{lead['title']}' ({lead['size_formatted']})"
                     )
                     return {
                         **lead,
                         "surl": data.get("surl") or share_token,
                         "dir_path": data.get("dirPath") or dir_path,
-                        "videos": parsed_videos,
+                        "videos": playable_videos,
+                    }
+                if parsed_videos:
+                    meta_lead = parsed_videos[0]
+                    logger.info(f"[TeraBoxExtractor] Worker returned metadata_only (no stream URL): '{meta_lead['title']}'")
+                    return {
+                        "success": False,
+                        "metadata_only": True,
+                        "surl": data.get("surl") or share_token,
+                        "dir_path": data.get("dirPath") or dir_path,
+                        "title": meta_lead.get("title") or "TeraBox Video",
+                        "size_bytes": meta_lead.get("size_bytes") or 0,
+                        "size_formatted": meta_lead.get("size_formatted") or "Unknown Size",
+                        "thumbnail": meta_lead.get("thumbnail") or "",
+                        "stream_url": "",
+                        "hls_url": None,
+                        "videos": [],
+                        "message": "TeraBox upstream verification blocked stream URL extraction right now.",
                     }
 
             partial = data.get("partial_metadata")
@@ -1162,12 +1180,15 @@ class TeraBoxExtractor:
                 size = _safe_int(partial.get("size"))
                 thumb = partial.get("thumbnailUrl")
                 logger.info(f"[TeraBoxExtractor] Resolved partial metadata via Worker: '{title}'")
-                item = {
-                    "success": True,
+                return {
+                    "success": False,
+                    "metadata_only": True,
+                    "surl": data.get("surl") or share_token,
+                    "dir_path": data.get("dirPath") or dir_path,
                     "file_id": "",
                     "title": title,
                     "size_bytes": size,
-                    "size_formatted": format_bytes(size) if size > 0 else "HD Stream",
+                    "size_formatted": format_bytes(size) if size > 0 else "Unknown Size",
                     "thumbnail": thumb,
                     "stream_url": "",
                     "hls_url": None,
@@ -1175,8 +1196,9 @@ class TeraBoxExtractor:
                     "quality": "HD",
                     "duration": "",
                     "source": "Cloudflare Edge Engine (Metadata)",
+                    "videos": [],
+                    "message": "TeraBox upstream verification blocked stream URL extraction right now.",
                 }
-                return {**item, "surl": share_token, "dir_path": dir_path, "videos": [item]}
 
         except Exception as e:
             err_msg = f"Worker notice: {type(e).__name__}: {e}"
@@ -1248,23 +1270,32 @@ class TeraBoxExtractor:
                         sess.cookies.set("ndus", self.ndus_cookie, domain=f".{host}")
                         sess.cookies.set("lang", "en", domain=f".{host}")
 
-                    if host == "www.terabox.app":
-                        page_url = f"https://{host}/sharing/link?surl={urllib.parse.quote(short_token, safe='')}"
-                        target_page = (
-                            f"{self.worker_url}/?url={urllib.parse.quote(page_url, safe='')}"
-                            if self.worker_url
-                            else page_url
+                    if host in ("1024terabox.com", "www.terabox.app"):
+                        page_url = (
+                            f"https://www.{host}/sharing/embed?surl=1{urllib.parse.quote(short_token, safe='')}"
+                            if host == "1024terabox.com"
+                            else f"https://{host}/sharing/link?surl={urllib.parse.quote(short_token, safe='')}"
                         )
-                        resp = sess.get(target_page, timeout=6)
-                        if resp.status_code != 200:
-                            continue
-                        referer_url = page_url
-                        html_body = resp.text
-                        m_enc = re.search(r'fn%28%22([^%"]+)%22%29', html_body)
-                        m_plain = re.search(r'fn\("([^"]+)"\)', html_body)
-                        js_token = m_enc.group(1) if m_enc else (m_plain.group(1) if m_plain else None)
-                        m_log = re.search(r"dp-logid=([^&\"'\s]+)", html_body + resp.url)
-                        log_id = m_log.group(1) if m_log else None
+                        target_page = (
+                            page_url
+                            if host == "1024terabox.com"
+                            else (f"{self.worker_url}/?url={urllib.parse.quote(page_url, safe='')}" if self.worker_url else page_url)
+                        )
+                        try:
+                            resp = sess.get(target_page, timeout=5)
+                            if resp.status_code == 200:
+                                referer_url = page_url
+                                html_body = resp.text
+                                m_enc = re.search(r'fn%28%22([^%"]+)%22%29', html_body)
+                                m_plain = re.search(r'fn\("([^"]+)"\)', html_body)
+                                js_token = m_enc.group(1) if m_enc else (m_plain.group(1) if m_plain else None)
+                                m_log = re.search(r"dp-logid=([^&\"'\s]+)", html_body + resp.url)
+                                log_id = m_log.group(1) if m_log else None
+                            elif host == "www.terabox.app":
+                                continue
+                        except Exception:
+                            if host == "www.terabox.app":
+                                continue
 
                     def fetch_list(path_arg: str = "") -> Optional[Dict[str, Any]]:
                         params = {
@@ -1321,7 +1352,17 @@ class TeraBoxExtractor:
                                 videos = _map_share_list_videos(sub_data["list"], "TeraBox Metadata")
 
                     if videos:
-                        return {**videos[0], "videos": videos, "dir_path": dir_path}
+                        playable = [v for v in videos if v.get("stream_url") or v.get("hls_url")]
+                        if playable:
+                            return {**playable[0], "videos": playable, "dir_path": dir_path}
+                        return {
+                            **videos[0],
+                            "success": False,
+                            "metadata_only": True,
+                            "videos": [],
+                            "dir_path": dir_path,
+                            "message": "TeraBox returned file metadata only (direct download/stream blocked without session).",
+                        }
             except Exception as e:
                 logger.warning(f"[TeraBoxExtractor] Direct scraper ({host}) notice: {e}")
         return None
@@ -1412,15 +1453,18 @@ class TeraBoxExtractor:
         surl_masked = f"{raw_token[:3]}***{raw_token[-3:]}" if raw_token and len(raw_token) > 6 else "***"
         logger.info(f"[TeraBoxExtractor] Processing safe surl token: {surl_masked} (dir={bool(dir_path)})")
 
+        meta_fallback: Optional[Dict[str, Any]] = None
         worker_failed_hard = False
         # Step 1: Primary Cloudflare Edge Worker Engine
         if share_token or clean_url:
             worker_input = clean_url if (clean_url.startswith("http") and dir_path) else (clean_url if clean_url.startswith("http") else share_token)
             worker_res = self.resolve_via_worker_engine(worker_input)
-            if worker_res and worker_res.get("success"):
+            if worker_res and worker_res.get("success") and (worker_res.get("stream_url") or worker_res.get("hls_url")):
                 worker_res["surl"] = worker_res.get("surl") or share_token or raw_token
                 worker_res["dir_path"] = worker_res.get("dir_path") or dir_path
                 return worker_res
+            if worker_res and worker_res.get("metadata_only"):
+                meta_fallback = worker_res
             worker_failed_hard = any("Worker notice:" in d or "status 5" in d for d in self.last_diagnostics)
 
         # Step 2: Direct High-Speed Engine (ONLY 1-2 sequential requests if Worker itself failed hard, avoids 429 bursts)
@@ -1432,7 +1476,7 @@ class TeraBoxExtractor:
                 candidates.append(f"https://1024terabox.com/s/{share_token}")
             for cand in candidates[:2]:
                 res, stop_loop = self.resolve_via_highspeed_engine(cand)
-                if res and res.get("success"):
+                if res and res.get("success") and (res.get("stream_url") or res.get("hls_url")):
                     res["surl"] = share_token or raw_token
                     res["dir_path"] = dir_path
                     return res
@@ -1442,31 +1486,36 @@ class TeraBoxExtractor:
         # Step 3: Direct 1024terabox.com/share/list Scraper (returns full folder file list + thumbnails + sizes)
         if short_token:
             direct_res = self.resolve_via_direct_scraper(short_token, dir_path)
-            if direct_res and direct_res.get("success"):
+            if direct_res and direct_res.get("success") and (direct_res.get("stream_url") or direct_res.get("hls_url")):
                 direct_res["surl"] = share_token or raw_token
                 direct_res["dir_path"] = dir_path
                 return direct_res
+            if direct_res and direct_res.get("metadata_only") and not meta_fallback:
+                meta_fallback = direct_res
 
-        # Step 4: Honest failure result (no fake 1080p stream card when nothing resolved!)
+        # Step 4: Honest failure result (NEVER treat empty-stream metadata as a playable Watch link!)
         if share_token or raw_token:
             logger.warning(
                 f"[TeraBoxExtractor] Stream extraction unavailable for {surl_masked}. Diag: {self.last_diagnostics}"
             )
+            mf = meta_fallback or {}
             return {
-                "success": True,
+                "success": False,
                 "metadata_only": True,
                 "surl": share_token or raw_token,
                 "dir_path": dir_path,
-                "title": "TeraBox Video",
-                "size_bytes": 0,
-                "size_formatted": "HD Stream",
-                "thumbnail": None,
+                "title": mf.get("title") or "TeraBox Video",
+                "size_bytes": mf.get("size_bytes") or 0,
+                "size_formatted": mf.get("size_formatted") or "Unknown Size",
+                "thumbnail": mf.get("thumbnail"),
                 "stream_url": "",
                 "hls_url": None,
                 "download_url": "",
                 "quality": "HD",
                 "videos": [],
-                "source": "Web Player Client Engine",
+                "source": "TeraBox Metadata Only",
+                "message": mf.get("message") or "Upstream TeraBox stream resolver is currently blocked/unavailable.",
+                "diagnostics": self.last_diagnostics,
             }
 
         logger.error(f"[TeraBoxExtractor] All resolution engines failed for URL: {share_url}. Diag: {self.last_diagnostics}")
