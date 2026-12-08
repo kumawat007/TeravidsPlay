@@ -71,7 +71,13 @@ ALLOWED_TERABOX_HOSTS = {
     "bdydns.com",
     "baidu.com",
     "baidupcs.com",
+    "bcebos.com",
+    "bdycdn.com",
+    "jomodns.com",
     "teraboxcdn.com",
+    "terastaticc.com",
+    "terabox.net",
+    "1024tera.net",
     "iteraplay.in",
     "iteraplay.com",
     "playterabox.com",
@@ -452,10 +458,17 @@ def _parse_edge_video_payload(video: Dict[str, Any], source_name: str) -> Option
     quality = video.get("quality") or "HD"
     file_id = str(video.get("fileId") or video.get("_id") or "")
     duration = str(video.get("duration") or "")
+    raw_ck = video.get("cookieSlot") if "cookieSlot" in video else video.get("cookie_slot")
+    cookie_slot: Optional[int] = None
+    if isinstance(raw_ck, int) and not isinstance(raw_ck, bool) and 0 <= raw_ck <= 64:
+        cookie_slot = raw_ck
+    elif isinstance(raw_ck, str) and raw_ck.isdigit() and 0 <= int(raw_ck) <= 64:
+        cookie_slot = int(raw_ck)
+    worker_first = bool(video.get("workerFirst") or video.get("worker_first"))
 
     has_real_name = bool(title and title not in ["TeraBox Video", "TeraBox Video Stream"])
     if stream_url or hls_url or has_real_name or thumb:
-        return {
+        out = {
             "success": True,
             "file_id": file_id,
             "title": title,
@@ -470,6 +483,11 @@ def _parse_edge_video_payload(video: Dict[str, Any], source_name: str) -> Option
             "duration": duration,
             "source": source_name,
         }
+        if cookie_slot is not None:
+            out["cookie_slot"] = cookie_slot
+        if worker_first:
+            out["worker_first"] = True
+        return out
     return None
 
 
@@ -514,9 +532,34 @@ def _map_share_list_videos(items: list, source_name: str = "TeraBox Metadata") -
     return mapped
 
 
+def _parse_ndus_pool(explicit_cookie: Optional[str] = None) -> List[str]:
+    """Builds a deduplicated ordered list of clean TeraBox ndus cookies from NDUS_COOKIES/NDUS_COOKIE/NDUS_COOKIE_1..15."""
+    pool: List[str] = []
+    seen = set()
+
+    def _push_raw(raw_val: Optional[str]) -> None:
+        if not raw_val:
+            return
+        for part in re.split(r"[\r\n,;]+", str(raw_val)):
+            tok = part.strip().strip('"').strip("'").strip()
+            if tok.lower().startswith("ndus="):
+                tok = tok[5:].strip()
+            if tok and len(tok) >= 8 and not re.search(r"[\r\n\s;,]", tok) and tok not in seen:
+                seen.add(tok)
+                pool.append(tok)
+
+    _push_raw(explicit_cookie)
+    _push_raw(os.getenv("NDUS_COOKIES", ""))
+    _push_raw(os.getenv("NDUS_COOKIE", ""))
+    for i in range(1, 16):
+        _push_raw(os.getenv(f"NDUS_COOKIE_{i}", ""))
+    return pool
+
+
 class TeraBoxExtractor:
     def __init__(self, ndus_cookie: Optional[str] = None, worker_url: Optional[str] = None):
-        self.ndus_cookie = (ndus_cookie or os.getenv("NDUS_COOKIE", "")).strip()
+        self.ndus_pool = _parse_ndus_pool(ndus_cookie)
+        self.ndus_cookie = self.ndus_pool[0] if self.ndus_pool else ""
         self.worker_url = (worker_url or os.getenv("WORKER_URL", "https://teravidsplay.proxyking.workers.dev")).rstrip("/")
         self.diskwala_api_url = os.getenv("DISKWALA_API_URL", "").strip()
         self.diskwala_api_key = os.getenv("DISKWALA_API_KEY", "").strip()
@@ -1258,114 +1301,119 @@ class TeraBoxExtractor:
             return None
 
         hosts_to_try = ["1024terabox.com", "teraboxapp.com", "teraboxlink.com", "www.terabox.app"]
-        for host in hosts_to_try:
-            try:
-                referer_url = f"https://{host}/"
-                js_token = None
-                log_id = None
+        cookie_candidates = self.ndus_pool[:3] if self.ndus_pool else [""]
+        last_meta_res: Optional[Dict[str, Any]] = None
+        for ndus_tok in cookie_candidates:
+            for host in hosts_to_try:
+                try:
+                    referer_url = f"https://{host}/"
+                    js_token = None
+                    log_id = None
 
-                with requests.Session() as sess:
-                    sess.headers.update(DEFAULT_HEADERS)
-                    if self.ndus_cookie:
-                        sess.cookies.set("ndus", self.ndus_cookie, domain=f".{host}")
-                        sess.cookies.set("lang", "en", domain=f".{host}")
+                    with requests.Session() as sess:
+                        sess.headers.update(DEFAULT_HEADERS)
+                        if ndus_tok:
+                            for cd in (f".{host}", ".1024terabox.com", ".terabox.app", ".teraboxapp.com"):
+                                sess.cookies.set("ndus", ndus_tok, domain=cd)
+                                sess.cookies.set("lang", "en", domain=cd)
 
-                    if host in ("1024terabox.com", "www.terabox.app"):
-                        page_url = (
-                            f"https://www.{host}/sharing/embed?surl=1{urllib.parse.quote(short_token, safe='')}"
-                            if host == "1024terabox.com"
-                            else f"https://{host}/sharing/link?surl={urllib.parse.quote(short_token, safe='')}"
-                        )
-                        target_page = (
-                            page_url
-                            if host == "1024terabox.com"
-                            else (f"{self.worker_url}/?url={urllib.parse.quote(page_url, safe='')}" if self.worker_url else page_url)
-                        )
-                        try:
-                            resp = sess.get(target_page, timeout=5)
-                            if resp.status_code == 200:
-                                referer_url = page_url
-                                html_body = resp.text
-                                m_enc = re.search(r'fn%28%22([^%"]+)%22%29', html_body)
-                                m_plain = re.search(r'fn\("([^"]+)"\)', html_body)
-                                js_token = m_enc.group(1) if m_enc else (m_plain.group(1) if m_plain else None)
-                                m_log = re.search(r"dp-logid=([^&\"'\s]+)", html_body + resp.url)
-                                log_id = m_log.group(1) if m_log else None
-                            elif host == "www.terabox.app":
-                                continue
-                        except Exception:
-                            if host == "www.terabox.app":
-                                continue
-
-                    def fetch_list(path_arg: str = "") -> Optional[Dict[str, Any]]:
-                        params = {
-                            "app_id": "250528",
-                            "web": "1",
-                            "channel": "dubox",
-                            "clienttype": "0",
-                            "page": "1",
-                            "num": "100",
-                            "order": "time",
-                            "desc": "1",
-                            "shorturl": short_token,
-                            "root": "0" if path_arg else "1",
-                        }
-                        if path_arg:
-                            params["dir"] = path_arg
-                        if js_token:
-                            params["jsToken"] = js_token
-                        if log_id:
-                            params["dplogid"] = log_id
-
-                        raw_list_url = f"https://{host}/share/list?{urllib.parse.urlencode(params)}"
-                        urls_to_try = []
-                        if self.worker_url:
-                            urls_to_try.append((f"{self.worker_url}/?url={urllib.parse.quote(raw_list_url, safe='')}", {"User-Agent": DEFAULT_HEADERS["User-Agent"]}))
-                        urls_to_try.append((raw_list_url, {"Referer": referer_url}))
-
-                        for req_u, req_hdrs in urls_to_try:
+                        if host in ("1024terabox.com", "www.terabox.app"):
+                            page_url = (
+                                f"https://www.{host}/sharing/embed?surl=1{urllib.parse.quote(short_token, safe='')}"
+                                if host == "1024terabox.com"
+                                else f"https://{host}/sharing/link?surl={urllib.parse.quote(short_token, safe='')}"
+                            )
+                            target_page = (
+                                page_url
+                                if host == "1024terabox.com"
+                                else (f"{self.worker_url}/?url={urllib.parse.quote(page_url, safe='')}" if self.worker_url else page_url)
+                            )
                             try:
-                                list_resp = sess.get(req_u, headers=req_hdrs, timeout=8)
-                                if list_resp.status_code == 200:
-                                    parsed_json = list_resp.json()
-                                    errno_val = parsed_json.get("errno")
-                                    if errno_val is not None and int(errno_val) == 0:
-                                        return parsed_json
+                                resp = sess.get(target_page, timeout=5)
+                                if resp.status_code == 200:
+                                    referer_url = page_url
+                                    html_body = resp.text
+                                    m_enc = re.search(r'fn%28%22([^%"]+)%22%29', html_body)
+                                    m_plain = re.search(r'fn\("([^"]+)"\)', html_body)
+                                    js_token = m_enc.group(1) if m_enc else (m_plain.group(1) if m_plain else None)
+                                    m_log = re.search(r"dp-logid=([^&\"'\s]+)", html_body + resp.url)
+                                    log_id = m_log.group(1) if m_log else None
+                                elif host == "www.terabox.app":
+                                    continue
                             except Exception:
-                                continue
-                        return None
+                                if host == "www.terabox.app":
+                                    continue
 
-                    data = fetch_list(dir_path)
-                    data_errno = data.get("errno") if isinstance(data, dict) else None
-                    if not data or data_errno is None or int(data_errno) != 0 or not data.get("list"):
-                        self.last_diagnostics.append(f"{host} share/list empty (errno={data_errno})")
-                        continue
+                        def fetch_list(path_arg: str = "") -> Optional[Dict[str, Any]]:
+                            params = {
+                                "app_id": "250528",
+                                "web": "1",
+                                "channel": "dubox",
+                                "clienttype": "0",
+                                "page": "1",
+                                "num": "100",
+                                "order": "time",
+                                "desc": "1",
+                                "shorturl": short_token,
+                                "root": "0" if path_arg else "1",
+                            }
+                            if path_arg:
+                                params["dir"] = path_arg
+                            if js_token:
+                                params["jsToken"] = js_token
+                            if log_id:
+                                params["dplogid"] = log_id
 
-                    raw_list = data["list"]
-                    videos = _map_share_list_videos(raw_list, "TeraBox Metadata")
-                    if not videos:
-                        folder_item = next((it for it in raw_list if str(it.get("isdir", "0")) == "1" and it.get("path")), None)
-                        if folder_item:
-                            sub_data = fetch_list(folder_item["path"])
-                            sub_errno = sub_data.get("errno") if isinstance(sub_data, dict) else None
-                            if sub_data and sub_errno is not None and int(sub_errno) == 0 and sub_data.get("list"):
-                                videos = _map_share_list_videos(sub_data["list"], "TeraBox Metadata")
+                            raw_list_url = f"https://{host}/share/list?{urllib.parse.urlencode(params)}"
+                            urls_to_try = []
+                            if self.worker_url and not ndus_tok:
+                                urls_to_try.append((f"{self.worker_url}/?url={urllib.parse.quote(raw_list_url, safe='')}", {"User-Agent": DEFAULT_HEADERS["User-Agent"]}))
+                            urls_to_try.append((raw_list_url, {"Referer": referer_url}))
 
-                    if videos:
-                        playable = [v for v in videos if v.get("stream_url") or v.get("hls_url")]
-                        if playable:
-                            return {**playable[0], "videos": playable, "dir_path": dir_path}
-                        return {
-                            **videos[0],
-                            "success": False,
-                            "metadata_only": True,
-                            "videos": [],
-                            "dir_path": dir_path,
-                            "message": "TeraBox returned file metadata only (direct download/stream blocked without session).",
-                        }
-            except Exception as e:
-                logger.warning(f"[TeraBoxExtractor] Direct scraper ({host}) notice: {e}")
-        return None
+                            for req_u, req_hdrs in urls_to_try:
+                                try:
+                                    list_resp = sess.get(req_u, headers=req_hdrs, timeout=8)
+                                    if list_resp.status_code == 200:
+                                        parsed_json = list_resp.json()
+                                        errno_val = parsed_json.get("errno")
+                                        if errno_val is not None and int(errno_val) == 0:
+                                            return parsed_json
+                                except Exception:
+                                    continue
+                            return None
+
+                        data = fetch_list(dir_path)
+                        data_errno = data.get("errno") if isinstance(data, dict) else None
+                        if not data or data_errno is None or int(data_errno) != 0 or not data.get("list"):
+                            self.last_diagnostics.append(f"{host} share/list empty (errno={data_errno})")
+                            continue
+
+                        raw_list = data["list"]
+                        videos = _map_share_list_videos(raw_list, "TeraBox Metadata")
+                        if not videos:
+                            folder_item = next((it for it in raw_list if str(it.get("isdir", "0")) == "1" and it.get("path")), None)
+                            if folder_item:
+                                sub_data = fetch_list(folder_item["path"])
+                                sub_errno = sub_data.get("errno") if isinstance(sub_data, dict) else None
+                                if sub_data and sub_errno is not None and int(sub_errno) == 0 and sub_data.get("list"):
+                                    videos = _map_share_list_videos(sub_data["list"], "TeraBox Metadata")
+
+                        if videos:
+                            playable = [v for v in videos if v.get("stream_url") or v.get("hls_url")]
+                            if playable:
+                                return {**playable[0], "videos": playable, "dir_path": dir_path}
+                            if not last_meta_res:
+                                last_meta_res = {
+                                    **videos[0],
+                                    "success": False,
+                                    "metadata_only": True,
+                                    "videos": [],
+                                    "dir_path": dir_path,
+                                    "message": "TeraBox returned file metadata only (direct download/stream blocked without valid session).",
+                                }
+                except Exception as e:
+                    logger.warning(f"[TeraBoxExtractor] Direct scraper ({host}) notice: {e}")
+        return last_meta_res
 
     def get_video_stream(self, share_url: str) -> Dict[str, Any]:
         """

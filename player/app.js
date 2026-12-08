@@ -56,8 +56,12 @@ document.addEventListener('DOMContentLoaded', () => {
     'tn1.diskwala.com',
     'baidupcs.com',
     'bdydns.com',
+    'bcebos.com',
+    'bdycdn.com',
+    'jomodns.com',
     'baidu.com',
     'teraboxcdn.com',
+    'terastaticc.com',
     'iteraplay.in',
     'iteraplay.com',
     'playterabox.com',
@@ -328,9 +332,12 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function toProxyUrl(rawUrl) {
+  function toProxyUrl(rawUrl, cookieSlot = null) {
     if (!rawUrl || rawUrl.startsWith(WORKER_BASE)) return rawUrl;
     const params = new URLSearchParams({ url: rawUrl });
+    if (cookieSlot !== null && cookieSlot !== undefined && Number.isInteger(Number(cookieSlot)) && Number(cookieSlot) >= 0) {
+      params.set('ck', String(cookieSlot));
+    }
     return `${WORKER_BASE}/?${params.toString()}`;
   }
 
@@ -2151,7 +2158,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!isSafeHttpUrl(rawUrl)) return [];
     const list = [];
     const isHls = rawUrl.includes('.m3u8') || rawUrl.includes('/hls?');
-    const proxied = toProxyUrl(rawUrl);
+    const proxied = toProxyUrl(rawUrl, opts.cookieSlot);
     const sameOriginOrWorker = rawUrl.startsWith(WORKER_BASE) || rawUrl.startsWith(window.location.origin);
 
     // If Web Audio API MediaElementAudioSource is attached, Chrome mutes non-CORS streams permanently
@@ -2221,6 +2228,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let lastBufferedEnd = 0;
   let midBufferingCount = 0;
   let slowRouteTipShown = false;
+  let autoRefreshedForLoad = false;
 
   function clearStallWatchdog() {
     if (stallWatchdogTimer) {
@@ -2285,6 +2293,15 @@ document.addEventListener('DOMContentLoaded', () => {
     clearStallWatchdog();
     candidateIdx++;
     if (candidateIdx >= playbackQueue.length) {
+      if (!autoRefreshedForLoad && resolveInput && !hasPixeldrainCandidate) {
+        autoRefreshedForLoad = true;
+        const snapPos = Number.isFinite(videoElement.currentTime) && videoElement.currentTime > 2
+          ? videoElement.currentTime
+          : desiredResumeTime;
+        showToast('🔄 Refreshing fresh stream route...');
+        resolveAndPlay(resolveInput, true, snapPos);
+        return;
+      }
       if (hasPixeldrainCandidate) {
         showError(
           lastStallTimeout ? 'Stream Buffering Timed Out' : 'Stream Route Busy',
@@ -2797,7 +2814,13 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
     if (mp4Url) {
-      qualityList.push({ id: 'q-mp4', label: 'Original MP4', url: mp4Url, workerFirst: Boolean(vid.workerFirst) });
+      qualityList.push({
+        id: 'q-mp4',
+        label: 'Original MP4',
+        url: mp4Url,
+        workerFirst: Boolean(vid.workerFirst),
+        cookieSlot: vid.cookieSlot,
+      });
     }
 
     availableQualities = qualityList;
@@ -2811,15 +2834,15 @@ document.addEventListener('DOMContentLoaded', () => {
     const allCandidates = [];
     for (const e of hlsEntries.slice(0, 2)) {
       if (typeof Hls !== 'undefined' && Hls.isSupported()) {
-        allCandidates.push(...buildCandidatesForSingleUrl(e.url));
+        allCandidates.push(...buildCandidatesForSingleUrl(e.url, { cookieSlot: vid.cookieSlot }));
       }
     }
     if (mp4Url) {
-      allCandidates.push(...buildCandidatesForSingleUrl(mp4Url, { workerFirst: Boolean(vid.workerFirst) }));
+      allCandidates.push(...buildCandidatesForSingleUrl(mp4Url, { workerFirst: Boolean(vid.workerFirst), cookieSlot: vid.cookieSlot }));
     }
     // Native HLS Safari fallback if Hls.js isn't supported
     if (allCandidates.length === 0 && hlsEntries[0]?.url) {
-      allCandidates.push(...buildCandidatesForSingleUrl(hlsEntries[0].url));
+      allCandidates.push(...buildCandidatesForSingleUrl(hlsEntries[0].url, { cookieSlot: vid.cookieSlot }));
     }
 
     if (allCandidates.length === 0) {
@@ -2830,7 +2853,8 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    startCandidateQueue(allCandidates, 0, autoPlayNow);
+    const resumePos = Number.isFinite(desiredResumeTime) && desiredResumeTime > 1 ? desiredResumeTime : 0;
+    startCandidateQueue(allCandidates, resumePos, autoPlayNow);
   }
 
   if (prevVideoBtn) {
@@ -2848,12 +2872,14 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // 21. Video Resolver for TeraBox Short IDs, Folders & Supported Links (?v=... or ?url=...)
-  async function resolveAndPlay(targetIdOrUrl, bypassCache = false) {
+  async function resolveAndPlay(targetIdOrUrl, bypassCache = false, preserveResumeAt = 0) {
     hasRenderedVideoFrame = false;
     loader.classList.remove('hidden');
-    loaderText.textContent = 'Resolving video details...';
+    loaderText.textContent = bypassCache ? 'Fetching fresh stream route...' : 'Resolving video details...';
     errorOverlay.style.display = 'none';
     if (playerContainer) playerContainer.classList.remove('error-active');
+    if (preserveResumeAt > 1) desiredResumeTime = preserveResumeAt;
+    if (!bypassCache) autoRefreshedForLoad = false;
 
     try {
       const resolveParams = new URLSearchParams({ surl: targetIdOrUrl });
@@ -3031,6 +3057,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   if (retryBtn) {
     retryBtn.addEventListener('click', () => {
+      autoRefreshedForLoad = false;
       if (resolveInput) resolveAndPlay(resolveInput, true);
       else if (streamUrl) loadStream(streamUrl, cleanThumb);
     });

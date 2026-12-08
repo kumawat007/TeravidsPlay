@@ -63,6 +63,12 @@ const ALLOWED_TERABOX_HOSTS = [
   "baidu.com",
   "baidupcs.com",
   "teraboxcdn.com",
+  "bcebos.com",
+  "bdycdn.com",
+  "jomodns.com",
+  "terastaticc.com",
+  "terabox.net",
+  "1024tera.net",
   "iteraplay.in",
   "iteraplay.com",
   "playterabox.com",
@@ -401,6 +407,21 @@ function getContextualHeaders(targetUrl, env = {}) {
       if (pdKey) {
         authHeader = `Basic ${btoa(":" + pdKey)}`;
       }
+    } else if (
+      hostMatchesList(host, [
+        "bcebos.com",
+        "bdycdn.com",
+        "terastaticc.com",
+        "jomodns.com",
+        "baidupcs.com",
+        "bdydns.com",
+        "teraboxcdn.com",
+        "1024terabox.com",
+        "teraboxlink.com",
+      ])
+    ) {
+      referer = "https://www.1024terabox.com/";
+      origin = "https://www.1024terabox.com";
     } else if (hostMatchesList(host, ["archive.org"])) {
       referer = "https://archive.org/";
       origin = "https://archive.org";
@@ -529,10 +550,530 @@ function extractCookiesFromResponse(resp, ndus = "") {
   return Array.from(cookieMap.entries()).map(([k, v]) => `${k}=${v}`).join("; ");
 }
 
+const BAD_NDUS_UNTIL = new Map();
+
+function cleanSingleNdus(raw = "") {
+  let s = String(raw || "").trim().replace(/^["']+|["']+$/g, "");
+  if (!s) return "";
+  const pairMatch = s.match(/(?:^|[;\s])ndus=([^;\r\n\s]+)/i);
+  if (pairMatch && pairMatch[1]) {
+    s = pairMatch[1].trim();
+  } else if (/^ndus=/i.test(s)) {
+    s = s.slice(5).trim();
+  }
+  s = s.replace(/^["']+|["']+$/g, "");
+  if (!s || s.length < 12 || s.length > 512 || /[\r\n\0]/.test(s)) {
+    return "";
+  }
+  return s;
+}
+
+function getNdusPool(env = {}) {
+  const candidates = [];
+  const rawPool = String(env.NDUS_COOKIES || "");
+  if (rawPool) {
+    for (const part of rawPool.split(/[\r\n,]+/)) {
+      const cleaned = cleanSingleNdus(part);
+      if (cleaned) candidates.push(cleaned);
+    }
+  }
+  const single = cleanSingleNdus(env.NDUS_COOKIE || "");
+  if (single) candidates.push(single);
+  for (let i = 1; i <= 15; i += 1) {
+    const nth = cleanSingleNdus(env[`NDUS_COOKIE_${i}`] || "");
+    if (nth) candidates.push(nth);
+  }
+  const seen = new Set();
+  const pool = [];
+  for (const ck of candidates) {
+    if (!seen.has(ck)) {
+      seen.add(ck);
+      pool.push(ck);
+    }
+  }
+  return pool;
+}
+
+function isNdusOnCooldown(ndus, now = Date.now()) {
+  if (!ndus) return false;
+  const until = BAD_NDUS_UNTIL.get(ndus) || 0;
+  if (until <= now) {
+    if (until > 0) BAD_NDUS_UNTIL.delete(ndus);
+    return false;
+  }
+  return true;
+}
+
+function markNdusCooldown(ndus, cooldownMs = 5 * 60 * 1000) {
+  if (!ndus) return;
+  BAD_NDUS_UNTIL.set(ndus, Date.now() + cooldownMs);
+}
+
+function hashTokenSeed(str = "") {
+  let h = 2166136261;
+  const input = String(str || "");
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function mergeSetCookiesIntoJar(headers, jar) {
+  if (!headers || !jar) return;
+  let list = [];
+  try {
+    if (typeof headers.getSetCookie === "function") {
+      list = headers.getSetCookie();
+    } else {
+      const combined = headers.get("set-cookie");
+      if (combined) {
+        list = combined.split(/,\s*(?=[^;,=\s]+=)/);
+      }
+    }
+  } catch (e) {}
+  for (const rawCookie of list) {
+    const firstPart = String(rawCookie || "").split(";")[0].trim();
+    const eqIdx = firstPart.indexOf("=");
+    if (eqIdx > 0) {
+      const k = firstPart.slice(0, eqIdx).trim();
+      const v = firstPart.slice(eqIdx + 1).trim();
+      if (k && v) jar.set(k, v);
+    }
+  }
+}
+
+function formatJarCookieHeader(jar) {
+  const parts = [];
+  for (const [k, v] of jar.entries()) {
+    parts.push(`${k}=${v}`);
+  }
+  return parts.join("; ");
+}
+
+function isVideoShareEntry(item) {
+  if (!item || Number(item.isdir || 0) === 1) return false;
+  if (Number(item.category) === 1) return true;
+  const name = String(item.server_filename || item.filename || "").toLowerCase();
+  return /\.(mp4|mkv|webm|mov|m4v|avi|ts|m3u8|flv|wmv|3gp)$/i.test(name);
+}
+
+async function fetchShareDownloadDlinks({
+  baseHost = "https://www.1024terabox.com",
+  jsToken = "",
+  sign = "",
+  timestamp = "",
+  shareid = "",
+  uk = "",
+  randsk = "",
+  fidList = [],
+  cookieHeader = "",
+  timeoutMs = 7000,
+}) {
+  const out = { dlinks: new Map(), authError: false, errno: null, rawError: "" };
+  if (!shareid || !uk || !Array.isArray(fidList) || fidList.length === 0) return out;
+  const query = new URLSearchParams({
+    app_id: "250528",
+    web: "1",
+    channel: "dubox",
+    clienttype: "0",
+  });
+  if (jsToken) query.set("jsToken", jsToken);
+  if (sign) query.set("sign", sign);
+  if (timestamp) query.set("timestamp", String(timestamp));
+
+  let decodedSekey = String(randsk || "");
+  try {
+    if (decodedSekey.includes("%")) decodedSekey = decodeURIComponent(decodedSekey);
+  } catch (e) {}
+
+  const formBody = new URLSearchParams({
+    app_id: "250528",
+    web: "1",
+    channel: "dubox",
+    clienttype: "0",
+    encrypt: "0",
+    product: "share",
+    uk: String(uk),
+    primaryid: String(shareid),
+    fid_list: JSON.stringify(fidList),
+    extra: JSON.stringify({ sekey: decodedSekey }),
+  });
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(`${baseHost}/share/download?${query.toString()}`, {
+      method: "POST",
+      headers: {
+        "User-Agent": DEFAULT_UA,
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json, text/plain, */*",
+        Referer: `${baseHost}/`,
+        Origin: baseHost,
+        Cookie: cookieHeader,
+        "X-Requested-With": "XMLHttpRequest",
+      },
+      body: formBody.toString(),
+      signal: controller.signal,
+    });
+    if (resp.status === 401 || resp.status === 403 || resp.status === 429) {
+      out.authError = true;
+      out.rawError = `http_${resp.status}`;
+      return out;
+    }
+    const data = await resp.json().catch(() => null);
+    if (!data || typeof data !== "object") return out;
+    out.errno = Number(data.errno ?? -1);
+    if (out.errno === -6 || out.errno === 401 || out.errno === 403) {
+      out.authError = true;
+      out.rawError = `errno_${out.errno}`;
+      return out;
+    }
+    if (Array.isArray(data.list)) {
+      for (const entry of data.list) {
+        if (entry && entry.fs_id && entry.dlink && isAllowedProxyUrl(entry.dlink)) {
+          out.dlinks.set(String(entry.fs_id), String(entry.dlink));
+        }
+      }
+    }
+    if (data.dlink && fidList.length === 1 && isAllowedProxyUrl(data.dlink)) {
+      out.dlinks.set(String(fidList[0]), String(data.dlink));
+    }
+    if (out.errno !== 0 && out.dlinks.size === 0) {
+      out.rawError = `errno_${out.errno}`;
+    }
+    return out;
+  } catch (e) {
+    out.rawError = e?.name === "AbortError" ? "timeout" : "fetch_err";
+    return out;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function probeAuthenticatedHlsStream({
+  baseHost = "https://www.1024terabox.com",
+  uk = "",
+  shareid = "",
+  fsId = "",
+  sign = "",
+  timestamp = "",
+  jsToken = "",
+  cookieHeader = "",
+  timeoutMs = 5500,
+}) {
+  if (!uk || !shareid || !fsId) return "";
+  for (const streamType of ["M3U8_AUTO_720", "M3U8_AUTO_480"]) {
+    const q = new URLSearchParams({
+      app_id: "250528",
+      web: "1",
+      channel: "dubox",
+      clienttype: "0",
+      uk: String(uk),
+      shareid: String(shareid),
+      type: streamType,
+      fid: String(fsId),
+      esl: "1",
+      isplayer: "1",
+      ehps: "1",
+    });
+    if (sign) q.set("sign", sign);
+    if (timestamp) q.set("timestamp", String(timestamp));
+    if (jsToken) q.set("jsToken", jsToken);
+    const streamUrl = `${baseHost}/share/streaming?${q.toString()}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const resp = await fetch(streamUrl, {
+        headers: {
+          "User-Agent": DEFAULT_UA,
+          Referer: `${baseHost}/`,
+          Origin: baseHost,
+          Cookie: cookieHeader,
+        },
+        signal: controller.signal,
+      });
+      if (resp.ok) {
+        const text = await resp.text();
+        if (text && text.includes("#EXTM3U") && !text.trim().startsWith("{")) {
+          return streamUrl;
+        }
+      }
+    } catch (e) {
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return "";
+}
+
+async function resolveTeraBoxWithAccountCookie(shareToken, shortToken, dirPath, ndus, cookieSlot, debugLogs = []) {
+  const result = {
+    success: false,
+    metadata_only: true,
+    authError: false,
+    slot: cookieSlot,
+    videos: [],
+  };
+  const cleanNdus = cleanSingleNdus(ndus);
+  if (!cleanNdus) return result;
+
+  const cleanShort = String(shortToken || shareToken || "").replace(/^1(?=.{22,}$)/, "");
+  const surlParam = "1" + cleanShort;
+  const baseHost = "https://www.1024terabox.com";
+
+  const jar = new Map([
+    ["ndus", cleanNdus],
+    ["lang", "en"],
+  ]);
+
+  let jsToken = "";
+  let sign = "";
+  let timestamp = "";
+  let shareid = "";
+  let uk = "";
+
+  // Step A: /sharing/embed with authenticated ndus cookie to mint jsToken + session cookies
+  const embedController = new AbortController();
+  const embedTimer = setTimeout(() => embedController.abort(), 6500);
+  try {
+    const embedResp = await fetch(`${baseHost}/sharing/embed?surl=${encodeURIComponent(surlParam)}`, {
+      headers: {
+        "User-Agent": DEFAULT_UA,
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        Referer: `${baseHost}/`,
+        Cookie: formatJarCookieHeader(jar),
+      },
+      redirect: "follow",
+      signal: embedController.signal,
+    });
+    mergeSetCookiesIntoJar(embedResp.headers, jar);
+    jar.set("ndus", cleanNdus);
+    if (embedResp.status === 401 || embedResp.status === 403 || embedResp.status === 429) {
+      result.authError = true;
+      debugLogs.push(`pool-${cookieSlot + 1}:embed_http_${embedResp.status}`);
+      return result;
+    }
+    const html = await embedResp.text().catch(() => "");
+    let decodedScript = "";
+    const evalMatch = html.match(/decodeURIComponent\(["']([^"']{20,})["']\)/i);
+    if (evalMatch && evalMatch[1]) {
+      try {
+        decodedScript = decodeURIComponent(evalMatch[1]);
+      } catch (e) {}
+    }
+    const combinedText = `${html}\n${decodedScript}`;
+    const jsTokenMatch =
+      combinedText.match(/fn\(["']([A-Za-z0-9]{20,128})["']\)/) ||
+      combinedText.match(/["']jsToken["']\s*[:=]\s*["']([A-Za-z0-9]{20,128})["']/i);
+    if (jsTokenMatch) jsToken = jsTokenMatch[1];
+
+    const signMatch = combinedText.match(/["']sign["']\s*[:=]\s*["']([A-Za-z0-9+/=%_-]{16,})["']/);
+    if (signMatch) sign = signMatch[1];
+    const tsMatch = combinedText.match(/["']timestamp["']\s*[:=]\s*["']?(\d{9,13})["']?/);
+    if (tsMatch) timestamp = tsMatch[1];
+    const shareIdMatch = combinedText.match(/["']shareid["']\s*[:=]\s*["']?(\d{4,24})["']?/i);
+    if (shareIdMatch) shareid = shareIdMatch[1];
+    const ukMatch = combinedText.match(/["']uk["']\s*[:=]\s*["']?(\d{4,24})["']?/i);
+    if (ukMatch) uk = ukMatch[1];
+  } catch (e) {
+    debugLogs.push(`pool-${cookieSlot + 1}:embed_err`);
+  } finally {
+    clearTimeout(embedTimer);
+  }
+
+  // Step B: /api/shorturlinfo -> obtain sign, timestamp, shareid, uk, file list
+  let rawItems = [];
+  const infoQuery = new URLSearchParams({
+    app_id: "250528",
+    web: "1",
+    channel: "dubox",
+    clienttype: "0",
+    shorturl: surlParam,
+    root: "1",
+  });
+  if (jsToken) infoQuery.set("jsToken", jsToken);
+
+  const infoController = new AbortController();
+  const infoTimer = setTimeout(() => infoController.abort(), 6500);
+  try {
+    const infoResp = await fetch(`${baseHost}/api/shorturlinfo?${infoQuery.toString()}`, {
+      headers: {
+        "User-Agent": DEFAULT_UA,
+        Accept: "application/json, text/plain, */*",
+        Referer: `${baseHost}/sharing/embed?surl=${encodeURIComponent(surlParam)}`,
+        Cookie: formatJarCookieHeader(jar),
+        "X-Requested-With": "XMLHttpRequest",
+      },
+      signal: infoController.signal,
+    });
+    mergeSetCookiesIntoJar(infoResp.headers, jar);
+    jar.set("ndus", cleanNdus);
+    if (infoResp.status === 401 || infoResp.status === 403 || infoResp.status === 429) {
+      result.authError = true;
+      debugLogs.push(`pool-${cookieSlot + 1}:shorturlinfo_http_${infoResp.status}`);
+      return result;
+    }
+    const infoData = await infoResp.json().catch(() => null);
+    if (infoData && typeof infoData === "object") {
+      if (Number(infoData.errno) === -6) {
+        result.authError = true;
+        debugLogs.push(`pool-${cookieSlot + 1}:shorturlinfo_errno_-6`);
+        return result;
+      }
+      if (infoData.sign) sign = String(infoData.sign);
+      if (infoData.timestamp) timestamp = String(infoData.timestamp);
+      if (infoData.shareid) shareid = String(infoData.shareid);
+      if (infoData.uk) uk = String(infoData.uk);
+      if (Array.isArray(infoData.list) && infoData.list.length > 0 && !dirPath) {
+        rawItems = infoData.list;
+      }
+    }
+  } catch (e) {
+    debugLogs.push(`pool-${cookieSlot + 1}:shorturlinfo_err`);
+  } finally {
+    clearTimeout(infoTimer);
+  }
+
+  // Step C: /share/list -> ensure complete video entries (especially for folders/dirPath)
+  if (rawItems.length === 0 || dirPath || !rawItems.some((it) => isVideoShareEntry(it))) {
+    const firstDir = !dirPath && rawItems.length === 1 && Number(rawItems[0]?.isdir) === 1 ? rawItems[0].path : "";
+    const targetDir = dirPath || firstDir || "/";
+    const listQuery = new URLSearchParams({
+      app_id: "250528",
+      web: "1",
+      channel: "dubox",
+      clienttype: "0",
+      shorturl: cleanShort,
+      dir: targetDir,
+      page: "1",
+      num: "100",
+      by: "name",
+      order: "asc",
+      root: targetDir === "/" ? "1" : "0",
+      site_referer: `${baseHost}/`,
+    });
+    if (jsToken) listQuery.set("jsToken", jsToken);
+    const listController = new AbortController();
+    const listTimer = setTimeout(() => listController.abort(), 6500);
+    try {
+      const listResp = await fetch(`${baseHost}/share/list?${listQuery.toString()}`, {
+        headers: {
+          "User-Agent": DEFAULT_UA,
+          Accept: "application/json, text/plain, */*",
+          Referer: `${baseHost}/sharing/link?surl=${encodeURIComponent(surlParam)}`,
+          Cookie: formatJarCookieHeader(jar),
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        signal: listController.signal,
+      });
+      mergeSetCookiesIntoJar(listResp.headers, jar);
+      jar.set("ndus", cleanNdus);
+      if (listResp.status === 401 || listResp.status === 403 || listResp.status === 429) {
+        result.authError = true;
+        debugLogs.push(`pool-${cookieSlot + 1}:sharelist_http_${listResp.status}`);
+        return result;
+      }
+      const listData = await listResp.json().catch(() => null);
+      if (listData && typeof listData === "object") {
+        if (Number(listData.errno) === -6) {
+          result.authError = true;
+          debugLogs.push(`pool-${cookieSlot + 1}:sharelist_errno_-6`);
+          return result;
+        }
+        if (listData.share_id && !shareid) shareid = String(listData.share_id);
+        if (listData.uk && !uk) uk = String(listData.uk);
+        if (Array.isArray(listData.list) && listData.list.length > 0) {
+          rawItems = listData.list;
+        }
+      }
+    } catch (e) {
+      debugLogs.push(`pool-${cookieSlot + 1}:sharelist_err`);
+    } finally {
+      clearTimeout(listTimer);
+    }
+  }
+
+  let videoItems = rawItems.filter((it) => isVideoShareEntry(it));
+  if (videoItems.length === 0) {
+    videoItems = rawItems.filter((it) => it && Number(it.isdir || 0) !== 1);
+  }
+  if (videoItems.length === 0) return result;
+
+  const cookieHeader = formatJarCookieHeader(jar);
+  const randsk = jar.get("randsk") || jar.get("BDCLND") || "";
+  const needDownloadCall = videoItems.some((it) => !it.dlink || !isAllowedProxyUrl(it.dlink));
+
+  let dlRes = { dlinks: new Map(), authError: false, errno: null, rawError: "" };
+  if (needDownloadCall && shareid && uk) {
+    const fids = videoItems.map((it) => it.fs_id).filter(Boolean).slice(0, 20);
+    dlRes = await fetchShareDownloadDlinks({
+      baseHost,
+      jsToken,
+      sign,
+      timestamp,
+      shareid,
+      uk,
+      randsk,
+      fidList: fids,
+      cookieHeader,
+    });
+    if (dlRes.authError) {
+      result.authError = true;
+      debugLogs.push(`pool-${cookieSlot + 1}:download_${dlRes.rawError}`);
+      return result;
+    }
+  }
+
+  const mapped = [];
+  for (let idx = 0; idx < videoItems.length; idx += 1) {
+    const it = videoItems[idx];
+    const fsId = String(it.fs_id || "");
+    const rawThumb = it.thumbs?.url3 || it.thumbs?.url2 || it.thumbs?.url1 || "";
+    const thumb = rawThumb && isAllowedProxyUrl(rawThumb) ? rawThumb : "";
+    let dlink = dlRes.dlinks.get(fsId) || (it.dlink && isAllowedProxyUrl(it.dlink) ? String(it.dlink) : "");
+    let hlsUrl = "";
+    if (!dlink && idx === 0 && shareid && uk && fsId) {
+      hlsUrl = await probeAuthenticatedHlsStream({
+        baseHost,
+        uk,
+        shareid,
+        fsId,
+        sign,
+        timestamp,
+        jsToken,
+        cookieHeader,
+      });
+    }
+    mapped.push({
+      title: String(it.server_filename || it.filename || "TeraBox Video"),
+      size: Number(it.size || 0),
+      fs_id: fsId,
+      stream_url: dlink,
+      hls_url: hlsUrl,
+      thumbnailUrl: thumb,
+      cookieSlot,
+      workerFirst: true,
+    });
+  }
+
+  const hasPlayable = mapped.some((v) => v.stream_url || v.hls_url);
+  result.success = true;
+  result.metadata_only = !hasPlayable;
+  result.videos = mapped;
+  debugLogs.push(
+    `pool-${cookieSlot + 1}:${hasPlayable ? "ok" : `meta_only(${dlRes.rawError || "no_dlink"})`}:${mapped.length}`
+  );
+  return result;
+}
+
 /**
  * Queries 1024terabox / terabox.app directly using sharing/embed (anonymous session cookies + jsToken) + share/list + shorturlinfo.
  */
 async function getTeraBoxEmbedSession(shortToken, ndus = "") {
+  const cleanNdus = cleanSingleNdus(ndus);
   const tryEmbedUrls = [
     `https://www.1024terabox.com/sharing/embed?surl=${encodeURIComponent("1" + shortToken.replace(/^1(?=.{22,}$)/, ""))}`,
     `https://www.terabox.app/sharing/embed?surl=${encodeURIComponent(shortToken)}`,
@@ -1493,11 +2034,78 @@ async function resolveTeraBoxStream(surlOrUrl, env = {}, ctx = null, bypassCache
       const cached = await caches.default.match(cacheKeyUrl);
       if (cached) {
         const cachedData = await cached.json();
-        if (cachedData && cachedData.success && Array.isArray(cachedData.videos) && cachedData.videos.length > 0) {
+        if (
+          cachedData &&
+          cachedData.success &&
+          !cachedData.metadata_only &&
+          Array.isArray(cachedData.videos) &&
+          cachedData.videos.some((v) => v && (v.stream_url || v.hls_url))
+        ) {
           return cachedData;
         }
       }
     } catch (e) {}
+  }
+
+  const debugLogs = [];
+  const ndusPool = getNdusPool(env);
+  if (ndusPool.length > 0) {
+    const startIdx = hashTokenSeed(shareToken) % ndusPool.length;
+    const healthySlots = [];
+    for (let offset = 0; offset < ndusPool.length; offset += 1) {
+      const slot = (startIdx + offset) % ndusPool.length;
+      const ck = ndusPool[slot];
+      if (!isNdusOnCooldown(ck)) {
+        healthySlots.push({ slot, ndus: ck });
+      }
+    }
+    const maxAttempts = Math.min(healthySlots.length, 4);
+    for (let a = 0; a < maxAttempts; a += 1) {
+      const { slot, ndus } = healthySlots[a];
+      const attempt = await resolveTeraBoxWithAccountCookie(
+        shareToken,
+        shortToken,
+        dirPath,
+        ndus,
+        slot,
+        debugLogs
+      );
+      if (attempt.authError) {
+        markNdusCooldown(ndus);
+        continue;
+      }
+      const hasPlayable =
+        attempt.success &&
+        !attempt.metadata_only &&
+        Array.isArray(attempt.videos) &&
+        attempt.videos.some((v) => v && (v.stream_url || v.hls_url));
+      if (hasPlayable) {
+        const poolResult = {
+          success: true,
+          surl: shareToken,
+          dirPath: dirPath || "",
+          videos: attempt.videos,
+          source: `terabox-account-pool-${slot + 1}`,
+          debug: debugLogs,
+        };
+        if (typeof caches !== "undefined" && caches.default) {
+          try {
+            const cacheResp = new Response(JSON.stringify(poolResult), {
+              headers: {
+                "Content-Type": "application/json",
+                "Cache-Control": "public, max-age=120",
+              },
+            });
+            if (ctx && typeof ctx.waitUntil === "function") {
+              ctx.waitUntil(caches.default.put(cacheKeyUrl, cacheResp));
+            } else {
+              await caches.default.put(cacheKeyUrl, cacheResp);
+            }
+          } catch (e) {}
+        }
+        return poolResult;
+      }
+    }
   }
 
   const candidates = [];
@@ -1514,8 +2122,8 @@ async function resolveTeraBoxStream(surlOrUrl, env = {}, ctx = null, bypassCache
     pushUnique(expanded);
   }
 
-  const debugLogs = [];
-  const embedSessionPromise = getTeraBoxEmbedSession(shortToken, (env.NDUS_COOKIE || "").trim());
+  const fallbackNdus = ndusPool.find((ck) => !isNdusOnCooldown(ck)) || cleanSingleNdus(env.NDUS_COOKIE || "");
+  const embedSessionPromise = getTeraBoxEmbedSession(shortToken, fallbackNdus);
   const shareListPromise = fetchShareListVideos(shortToken, dirPath, env, embedSessionPromise);
   const shortInfoPromise = fetchShortUrlInfoMeta(shareToken, shortToken, "", embedSessionPromise);
   const tbAppPromise = resolveViaTeraBoxApp(shortToken, env, embedSessionPromise);
@@ -1649,7 +2257,7 @@ async function resolveTeraBoxStream(surlOrUrl, env = {}, ctx = null, bypassCache
 /**
  * Fetches upstream response while enforcing SSRF allowlist on all redirect hops.
  */
-async function fetchAllowedUpstream(targetUrl, method = "GET", rangeHeader = null, env = {}) {
+async function fetchAllowedUpstream(targetUrl, method = "GET", rangeHeader = null, env = {}, cookieSlot = -1) {
   const upstreamHeaders = new Headers();
   const isPlaylistRequest = targetUrl.toLowerCase().includes(".m3u8") || targetUrl.includes("/hls");
   const cleanRange = (rangeHeader || "").trim();
@@ -1657,7 +2265,14 @@ async function fetchAllowedUpstream(targetUrl, method = "GET", rangeHeader = nul
     upstreamHeaders.set("Range", cleanRange);
   }
 
-  const ndus = String(env.NDUS_COOKIE || "").trim();
+  const pool = getNdusPool(env);
+  const slotNum = Number(cookieSlot);
+  const ndus =
+    pool.length > 0
+      ? Number.isInteger(slotNum) && slotNum >= 0
+        ? pool[slotNum % pool.length]
+        : pool[0]
+      : cleanSingleNdus(env.NDUS_COOKIE || "");
   const applyCtxHeaders = (u) => {
     const { referer, origin, authHeader } = getContextualHeaders(u, env);
     if (referer) upstreamHeaders.set("Referer", referer);
@@ -1668,7 +2283,22 @@ async function fetchAllowedUpstream(targetUrl, method = "GET", rangeHeader = nul
     else upstreamHeaders.delete("Authorization");
     try {
       const h = new URL(u).hostname.toLowerCase();
-      if (ndus && hostMatchesList(h, ["terabox.com", "1024terabox.com", "teraboxapp.com", "terabox.app", "1024tera.com", "baidupcs.com", "bdydns.com"])) {
+      if (
+        ndus &&
+        hostMatchesList(h, [
+          "terabox.com",
+          "1024terabox.com",
+          "teraboxapp.com",
+          "terabox.app",
+          "1024tera.com",
+          "teraboxlink.com",
+          "baidupcs.com",
+          "bdydns.com",
+          "bcebos.com",
+          "bdycdn.com",
+          "teraboxcdn.com",
+        ])
+      ) {
         upstreamHeaders.set("Cookie", `ndus=${ndus}; lang=en`);
       } else {
         upstreamHeaders.delete("Cookie");
@@ -1718,13 +2348,14 @@ async function fetchAllowedUpstream(targetUrl, method = "GET", rangeHeader = nul
 /**
  * Builds proxied streaming / download Response (handling HLS M3U8 rewrites, Range 206, images, and attachments).
  */
-async function serveProxiedMedia(request, workerOrigin, targetUrl, env = {}) {
+async function serveProxiedMedia(request, workerOrigin, targetUrl, env = {}, cookieSlot = -1) {
   const range = request.headers.get("Range");
   const { upstreamResponse, finalUrl, errorStatus, errorBody } = await fetchAllowedUpstream(
     targetUrl,
     request.method === "HEAD" ? "HEAD" : "GET",
     range,
-    env
+    env,
+    cookieSlot
   );
 
   if (errorStatus) {
@@ -1777,6 +2408,7 @@ async function serveProxiedMedia(request, workerOrigin, targetUrl, env = {}) {
         headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
       });
     }
+    const ckQuery = Number.isInteger(cookieSlot) && cookieSlot >= 0 ? `&ck=${cookieSlot}` : "";
     const lines = originalText.split(/\r?\n/);
     const rewritten = lines.map((line) => {
       const trimmed = line.trim();
@@ -1792,7 +2424,7 @@ async function serveProxiedMedia(request, workerOrigin, targetUrl, env = {}) {
             try {
               const absolute = new URL(uri, finalUrl).toString();
               if (!isAllowedProxyUrl(absolute)) return match;
-              return `URI="${workerOrigin}/?url=${encodeURIComponent(absolute)}"`;
+              return `URI="${workerOrigin}/?url=${encodeURIComponent(absolute)}${ckQuery}"`;
             } catch (e) {
               return match;
             }
@@ -1804,7 +2436,7 @@ async function serveProxiedMedia(request, workerOrigin, targetUrl, env = {}) {
       try {
         const absoluteSegment = new URL(trimmed, finalUrl).toString();
         if (!isAllowedProxyUrl(absoluteSegment)) return line;
-        return `${workerOrigin}/?url=${encodeURIComponent(absoluteSegment)}`;
+        return `${workerOrigin}/?url=${encodeURIComponent(absoluteSegment)}${ckQuery}`;
       } catch (e) {
         return line;
       }
@@ -2099,6 +2731,7 @@ export default {
             webhook_endpoint: `${url.origin}/webhook`,
             resolve_endpoint: `${url.origin}/api/resolve?surl=<token>`,
             stream_mode: "stream-only",
+            ndus_pool_size: getNdusPool(env).length,
           },
           null,
           2
@@ -2366,15 +2999,13 @@ export default {
         const dirPath = resolved?.dirPath || tokens?.dirPath || "";
 
         let videoData = null;
-        if (resolved?.success && Array.isArray(resolved.videos) && resolved.videos.length > 0) {
-          videoData = resolved.videos[0];
-        } else if (surl && resolved?.partial_metadata?.title) {
-          videoData = {
-            title: resolved.partial_metadata.title,
-            size: resolved.partial_metadata.size || 0,
-            stream_url: "",
-            thumbnailUrl: resolved.partial_metadata.thumbnailUrl || "",
-          };
+        if (
+          resolved?.success &&
+          !resolved?.metadata_only &&
+          Array.isArray(resolved.videos) &&
+          resolved.videos.some((v) => v && (v.stream_url || v.hls_url))
+        ) {
+          videoData = resolved.videos.find((v) => v && (v.stream_url || v.hls_url)) || resolved.videos[0];
         } else {
           return new Response("OK", { status: 200 });
         }
@@ -2521,14 +3152,18 @@ export default {
     }
 
     try {
+      const rawCk = url.searchParams.get("ck");
+      const cookieSlot = rawCk !== null && /^\d+$/.test(rawCk) ? Math.min(Number(rawCk), 64) : -1;
+
       // Legacy ?dl=1 links now redirect directly into Web Player Stream instead of triggering a file download
       if (url.searchParams.get("dl") === "1") {
         const customFn = url.searchParams.get("filename") || "";
         const streamParams = new URLSearchParams({ stream: targetUrl });
         if (customFn) streamParams.set("title", customFn);
+        if (cookieSlot >= 0) streamParams.set("ck", String(cookieSlot));
         return Response.redirect(`${playerBase}/?${streamParams.toString()}`, 302);
       }
-      return await serveProxiedMedia(request, url.origin, targetUrl, env);
+      return await serveProxiedMedia(request, url.origin, targetUrl, env, cookieSlot);
     } catch (err) {
       return new Response(
         JSON.stringify({ error: "Gateway Stream Error", message: "Upstream media stream unavailable." }),
