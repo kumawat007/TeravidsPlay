@@ -971,7 +971,7 @@ class TeraBoxExtractor:
                     "thumbnail": thumb_u,
                     "fallback_thumbnail": fallback_thumb_u,
                     "message": data.get("availability_message") or (
-                        "This stream is temporarily busy on this route. Please try again shortly or check @teravidsplayer."
+                        "This stream is temporarily busy on this route. Please try again shortly or check our Telegram channel."
                         if needs_key else f"Pixeldrain file unavailable ({data.get('availability')})."
                     ),
                 }

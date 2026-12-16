@@ -41,7 +41,19 @@ load_dotenv(dotenv_path)
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 PLAYER_URL = (os.getenv("PLAYER_URL") or "https://teravidsplayer.vercel.app").rstrip("/")
-TARGET_CHANNEL_ID = os.getenv("TARGET_CHANNEL_ID", "").strip()
+_raw_target_channel = os.getenv("TARGET_CHANNEL_ID", "").strip()
+if _raw_target_channel.startswith("https://t.me/"):
+    print(
+        "[WARNING] TARGET_CHANNEL_ID was set to an invite URL instead of a numeric -100... chat ID. "
+        "Using it as CHANNEL_INVITE_URL; set numeric -100... channel ID in TARGET_CHANNEL_ID for FSub & auto-posting."
+    )
+TARGET_CHANNEL_ID = "" if _raw_target_channel.startswith("https://t.me/") else _raw_target_channel
+CHANNEL_INVITE_URL = (
+    os.getenv("CHANNEL_INVITE_URL")
+    or os.getenv("TARGET_CHANNEL_INVITE_URL")
+    or (_raw_target_channel if _raw_target_channel.startswith("https://t.me/") else "")
+    or "https://t.me/+DFD7QTVynJ01NGFl"
+).strip()
 _env_mini_app = os.getenv("MINI_APP_NAME")
 MINI_APP_NAME = (_env_mini_app if _env_mini_app is not None else "").strip()
 BOT_USERNAME_ENV = os.getenv("BOT_USERNAME", "").strip().lstrip("@")
@@ -939,6 +951,27 @@ def publish_resolved_bundle(chat_id, data: Dict[str, Any], title_hint: str = "")
 def handle_channel_post(message: types.Message):
     """Catches all supported links posted in the channel and replaces them with rich TeravidsPlay stream cards."""
     logger.info(f"Incoming channel post in chat ID {message.chat.id}")
+    cmd_head = (message.text or "").strip().lower().split()[0].split("@")[0] if (message.text or "").strip() else ""
+    if cmd_head in ("/id", "/chatid"):
+        cid_msg = (
+            f"📌 <b>Channel ID Detected</b>\n\n"
+            f"• <b>Title:</b> {html.escape(message.chat.title or 'Private Channel')}\n"
+            f"• <b>Chat ID:</b> <code>{message.chat.id}</code>\n\n"
+            f"Render &amp; Cloudflare mein <code>TARGET_CHANNEL_ID={message.chat.id}</code> set karein."
+        )
+        sent_to_admin = False
+        for adm_id in ADMIN_USER_IDS:
+            try:
+                bot.send_message(int(adm_id), cid_msg, parse_mode="HTML")
+                sent_to_admin = True
+            except Exception:
+                pass
+        if not sent_to_admin:
+            try:
+                bot.reply_to(message, cid_msg, parse_mode="HTML")
+            except Exception:
+                pass
+        return
     all_resolved_urls = extract_urls_from_message(message)
     pixeldrain_domains = (
         "pixeldrain.com", "www.pixeldrain.com",
@@ -1009,11 +1042,14 @@ def handle_channel_post(message: types.Message):
 # 2. FORCE SUBSCRIPTION (FSub) & CHANNEL ACCESS GUARD
 # ==============================================================
 def get_channel_invite_link() -> str:
-    """Returns the clean public invite link for the official channel."""
+    """Returns the official channel invite link (supports private invite URLs and public @usernames)."""
+    explicit = (CHANNEL_INVITE_URL or "").strip()
+    if explicit.startswith("https://t.me/"):
+        return explicit
     target = (TARGET_CHANNEL_ID or "").strip()
     if target.startswith("@"):
         return f"https://t.me/{target[1:]}"
-    return "https://t.me/teravidsplayer"
+    return "https://t.me/+DFD7QTVynJ01NGFl"
 
 
 def is_channel_admin(user_id: Optional[int]) -> bool:
@@ -1058,7 +1094,7 @@ FORCE_SUB_TEXT = (
     "• ⚡ Instant Full HD Streaming\n"
     "• 🚫 Zero Ads &amp; Zero Popups\n"
     "• 📱 Smooth Mobile &amp; Theater Playback\n\n"
-    "👉 You must join our official channel <b>@teravidsplayer</b> first!\n\n"
+    "👉 You must join our <b>Official Channel</b> first!\n\n"
     "👇 <b>Steps to Unlock:</b>\n"
     "1️⃣ Click <b>📢 Join Official Channel</b> below.\n"
     "2️⃣ Tap <b>Join</b> in the channel.\n"
@@ -1107,7 +1143,7 @@ def handle_verify_fsub(call: types.CallbackQuery):
                     "Welcome to <b>TeravidsPlay</b> 🚀\n"
                     "Your access has been successfully unlocked.\n\n"
                     "🎬 <b>How to Watch:</b>\n"
-                    "• Tap videos in <b>@teravidsplayer</b> or launch the Mini App below.\n"
+                    "• Tap videos in our <b>Official Channel</b> or launch the Mini App below.\n"
                     "• Enjoy fast Full HD streaming with Zero Ads!"
                 )
             bot.edit_message_text(
@@ -1123,7 +1159,7 @@ def handle_verify_fsub(call: types.CallbackQuery):
         try:
             bot.answer_callback_query(
                 call.id,
-                "⚠️ You have NOT joined @teravidsplayer yet!\n\nPlease tap 'Join Official Channel' first, then tap Verify.",
+                "⚠️ You have NOT joined our Official Channel yet!\n\nPlease tap 'Join Official Channel' first, then tap Verify.",
                 show_alert=True,
             )
         except Exception as e:
@@ -1155,11 +1191,11 @@ def handle_start(message: types.Message):
             types.InlineKeyboardButton("🟢 ▶️ WATCH IN MINI APP (HD) 🍿", web_app=types.WebAppInfo(url=mini_url))
         )
         play_markup.add(
-            types.InlineKeyboardButton("📢 Official Channel (@teravidsplayer)", url=get_channel_invite_link())
+            types.InlineKeyboardButton("📢 Official Channel", url=get_channel_invite_link())
         )
         _reply_or_send(
             message,
-            "🎬 <b>Ready to Stream!</b>\n\nMembership verified for <b>@teravidsplayer</b>. Tap below to open the ad-free <b>1080p Mini App Player</b>:",
+            "🎬 <b>Ready to Stream!</b>\n\nMembership verified for our <b>Official Channel</b>. Tap below to open the ad-free <b>1080p Mini App Player</b>:",
             reply_markup=play_markup,
             parse_mode="HTML",
         )
@@ -1171,12 +1207,12 @@ def handle_start(message: types.Message):
             types.InlineKeyboardButton("📱 Launch TeravidsPlay Mini App", web_app=types.WebAppInfo(url=f"{PLAYER_URL}/"))
         )
     welcome_markup.add(
-        types.InlineKeyboardButton("📢 Join Official Channel (@teravidsplayer)", url=get_channel_invite_link())
+        types.InlineKeyboardButton("📢 Join Official Channel", url=get_channel_invite_link())
     )
 
     welcome_text = (
         "📢 <b>Welcome to TeravidsPlay Bot!</b>\n\n"
-        "Watch exclusive Full HD 1080p streams inside our official <b>Telegram Mini App</b> or post links in <b>@teravidsplayer</b>.\n\n"
+        "Watch exclusive Full HD 1080p streams inside our official <b>Telegram Mini App</b> or our <b>Official Channel</b>.\n\n"
         "<b>Features:</b>\n"
         "• Supports TeraBox, Pixeldrain, ImgBasket, Qu.ax, Catbox/Litterbox, Uguu &amp; direct MP4/HLS.\n"
         "• Supports single videos AND multi-video folders/albums.\n"
@@ -1213,6 +1249,65 @@ def handle_status(message: types.Message):
         f"• <b>Bot Username:</b> @{html.escape(bot_uname)}\n"
     )
     _reply_or_send(message, status_text)
+
+
+def _extract_forwarded_channel(msg: Optional[types.Message]):
+    """Extracts forwarded channel chat across old (forward_from_chat) and Bot API 7+ (forward_origin) payloads."""
+    if not msg:
+        return None
+    fchat = getattr(msg, "forward_from_chat", None)
+    if fchat and getattr(fchat, "type", "") == "channel":
+        return fchat
+    origin = getattr(msg, "forward_origin", None)
+    ochat = getattr(origin, "chat", None) if origin else None
+    if ochat and getattr(ochat, "type", "") == "channel":
+        return ochat
+    return None
+
+
+@bot.my_chat_member_handler()
+def handle_my_chat_member(update: types.ChatMemberUpdated):
+    """Logs numeric -100... chat ID and notifies configured admins when the bot joins a channel."""
+    try:
+        chat = update.chat
+        new_status = getattr(getattr(update, "new_chat_member", None), "status", "")
+        if chat and getattr(chat, "type", "") == "channel" and new_status in ("administrator", "member"):
+            logger.info(f"[ChannelJoined] status={new_status} title={chat.title!r} chat_id={chat.id}")
+            notice = (
+                f"✅ <b>Bot Added to Channel ({html.escape(new_status)})</b>\n\n"
+                f"• <b>Title:</b> {html.escape(chat.title or 'Channel')}\n"
+                f"• <b>Chat ID:</b> <code>{chat.id}</code>\n\n"
+                f"Render &amp; Cloudflare mein <code>TARGET_CHANNEL_ID={chat.id}</code> set karein."
+            )
+            for adm_id in ADMIN_USER_IDS:
+                try:
+                    bot.send_message(int(adm_id), notice, parse_mode="HTML")
+                except Exception:
+                    pass
+    except Exception as e:
+        logger.warning(f"my_chat_member handler notice: {e}")
+
+
+@bot.message_handler(commands=["id", "chatid"])
+def handle_chat_id(message: types.Message):
+    """Helps admins fetch private channel numeric -100... Chat IDs cleanly."""
+    fchat = _extract_forwarded_channel(message.reply_to_message) or _extract_forwarded_channel(message)
+    if fchat:
+        _reply_or_send(
+            message,
+            f"📌 <b>Forwarded Channel Detected</b>\n\n"
+            f"• <b>Title:</b> {html.escape(fchat.title or 'Channel')}\n"
+            f"• <b>Channel Chat ID:</b> <code>{fchat.id}</code>\n\n"
+            f"Render &amp; Cloudflare mein <code>TARGET_CHANNEL_ID={fchat.id}</code> set karein.",
+            parse_mode="HTML",
+        )
+        return
+    _reply_or_send(
+        message,
+        f"🆔 <b>Current Chat ID:</b> <code>{message.chat.id}</code>\n\n"
+        f"💡 Private channel ka <code>-100...</code> ID nikalne ke liye us channel ki koi post yahan forward karke uspe <code>/id</code> reply karein (ya bot ko channel mein Admin banakar wahan <code>/id</code> likhein).",
+        parse_mode="HTML",
+    )
 
 
 @bot.message_handler(func=lambda msg: True, content_types=telebot.util.content_type_media)
@@ -1255,7 +1350,7 @@ def handle_private_post(message: types.Message):
                 "• <b>Qu.ax</b> &amp; <b>Uguu.se</b> direct links\n"
                 "• <b>Catbox.moe</b> (files &amp; <code>/c/</code> albums) &amp; <b>Litterbox</b>\n"
                 "• Any direct public <code>.mp4 / .m3u8</code> link\n\n"
-                "📢 Explore releases on <b>@teravidsplayer</b>!"
+                "📢 Explore releases in our <b>Official Channel</b>!"
             )
             _reply_or_send(message, hint_text, parse_mode="HTML")
         return
@@ -1437,7 +1532,7 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
             body = json.loads(raw_body.decode("utf-8"))
             init_data = body.get("initData", "") if isinstance(body, dict) else ""
             ok, user_data, reason = verify_telegram_init_data(init_data)
-            target_chan = TARGET_CHANNEL_ID or "@teravidsplayer"
+            target_chan = TARGET_CHANNEL_ID or CHANNEL_INVITE_URL
             if not ok or not user_data:
                 self._send_json_bytes(403, json.dumps({
                     "verified": False,
@@ -1589,7 +1684,7 @@ if __name__ == "__main__":
                 skip_pending=True,
                 timeout=20,
                 long_polling_timeout=20,
-                allowed_updates=["message", "edited_message", "channel_post", "edited_channel_post", "callback_query"],
+                allowed_updates=["message", "edited_message", "channel_post", "edited_channel_post", "callback_query", "my_chat_member"],
                 restart_on_change=False,
             )
         except telebot.apihelper.ApiTelegramException as e:

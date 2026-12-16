@@ -1745,7 +1745,7 @@ async function resolvePixeldrainLink(pixeldrainUrl, env = {}, ctx = null, bypass
         message:
           data.availability_message ||
           (needsKey
-            ? "This stream is temporarily busy on this route. Please try again shortly or check @teravidsplayer."
+            ? "This stream is temporarily busy on this route. Please try again shortly or check our Telegram channel."
             : `Pixeldrain file unavailable (${data.availability}).`),
         partial_metadata: {
           title: fname || `Pixeldrain Video ${target.id}`,
@@ -2550,7 +2550,8 @@ async function serveProxiedMedia(request, workerOrigin, targetUrl, env = {}, coo
 
 const DEFAULT_BOT_USERNAME = "Teravidsplayerbot";
 const DEFAULT_MINI_APP_NAME = "";
-const DEFAULT_TARGET_CHANNEL = "@teravidsplayer";
+const DEFAULT_TARGET_CHANNEL = "";
+const DEFAULT_CHANNEL_INVITE_URL = "https://t.me/+DFD7QTVynJ01NGFl";
 
 function toBase64Url(str) {
   const bytes = new TextEncoder().encode(String(str || ""));
@@ -2905,7 +2906,8 @@ export default {
           );
         }
 
-        const targetChannel = (env.TARGET_CHANNEL_ID || DEFAULT_TARGET_CHANNEL).trim();
+        const rawTargetChannel = (env.TARGET_CHANNEL_ID || DEFAULT_TARGET_CHANNEL).trim();
+        const targetChannel = rawTargetChannel.startsWith("https://t.me/") ? "" : rawTargetChannel;
         if (!botToken) {
           // Seamless Edge fallback: forward initData securely to Render Bot instance where BOT_TOKEN is hosted
           const renderUrl = (env.RENDER_URL || "https://teravidsplay.onrender.com").replace(/\/+$/, "");
@@ -2951,6 +2953,20 @@ export default {
               message: "Invalid or expired Telegram Mini App session. Please reopen from @Teravidsplayerbot.",
             }),
             { status: 403, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } }
+          );
+        }
+
+        if (!targetChannel) {
+          return new Response(
+            JSON.stringify({
+              verified: true,
+              member: true,
+              transient: false,
+              status: "open",
+              channel: env.CHANNEL_INVITE_URL || DEFAULT_CHANNEL_INVITE_URL,
+              user: check.user,
+            }),
+            { status: 200, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } }
           );
         }
 

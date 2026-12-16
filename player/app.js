@@ -86,7 +86,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const BOT_USERNAME = 'Teravidsplayerbot';
   const MINI_APP_NAME = '';
-  const TARGET_CHANNEL_URL = 'https://t.me/teravidsplayer';
+  const TARGET_CHANNEL_URL = 'https://t.me/+DFD7QTVynJ01NGFl';
 
   const appSplash = document.getElementById('appSplash');
   function dismissAppSplash() {
@@ -809,14 +809,14 @@ document.addEventListener('DOMContentLoaded', () => {
     refreshGateDeepLink();
     if (hasTgInitData) {
       if (gateSubtitle) {
-        gateSubtitle.textContent = 'Join @teravidsplayer inside Telegram, then tap Verify Membership to start 1080p ad-free playback!';
+        gateSubtitle.textContent = 'Join our Official Channel inside Telegram, then tap Verify Membership to start 1080p ad-free playback!';
       }
       if (gateMiniAppLink) gateMiniAppLink.style.display = 'none';
       if (gateUnlockBtn) gateUnlockBtn.style.display = 'flex';
       if (gateUnlockBtnLabel) gateUnlockBtnLabel.textContent = '2. Verify Membership & Watch';
     } else {
       if (gateSubtitle) {
-        gateSubtitle.textContent = 'Videos play inside our verified Telegram Mini App only. Step 1: Join @teravidsplayer. Step 2: Open in Mini App!';
+        gateSubtitle.textContent = 'Videos play inside our verified Telegram Mini App only. Step 1: Join Official Channel. Step 2: Open in Mini App!';
       }
       if (gateMiniAppLink) gateMiniAppLink.style.display = 'flex';
       if (gateUnlockBtn) gateUnlockBtn.style.display = 'none';
@@ -867,7 +867,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!hasTgInitData || isChannelUnlocked) return false;
     isVerifyingMembership = true;
     if (!isInitialAutoCheck) {
-      if (gateUnlockBtnLabel) gateUnlockBtnLabel.textContent = 'Checking @teravidsplayer...';
+      if (gateUnlockBtnLabel) gateUnlockBtnLabel.textContent = 'Checking channel membership...';
       setGateStatusMessage('Verifying channel membership with Telegram...');
     }
 
@@ -893,7 +893,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (data && data.transient) {
           setGateStatusMessage('⏳ Telegram verification server busy — tap Verify again in a moment.');
         } else {
-          setGateStatusMessage('⚠️ You have not joined @teravidsplayer yet. Tap Step 1 to Join first, then tap Verify!');
+          setGateStatusMessage('⚠️ You have not joined our Official Channel yet. Tap Step 1 to Join first, then tap Verify!');
         }
       } else if (data && data.reason === 'verifier_unavailable') {
         setGateStatusMessage('⏳ Verification server warming up — tap Verify in a moment.');
@@ -2305,20 +2305,20 @@ document.addEventListener('DOMContentLoaded', () => {
       if (hasPixeldrainCandidate) {
         showError(
           lastStallTimeout ? 'Stream Buffering Timed Out' : 'Stream Route Busy',
-          'This video host is responding too slowly on your current connection. Tap Try Again below or check @teravidsplayer for updates.'
+          'This video host is responding too slowly on your current connection. Tap Try Again below or check our Telegram channel for updates.'
         );
       } else if (lastStallTimeout || lastMediaErrorCode === 2) {
         showError(
           'Stream Timed Out',
-          'The video stream took too long to load on this connection. Tap Try Again below or check @teravidsplayer.'
+          'The video stream took too long to load on this connection. Tap Try Again below or check our Telegram channel.'
         );
       } else if (lastMediaErrorCode === 4) {
         showError(
           'Stream Playback Error',
-          'Could not load this video stream right now. Tap Try Again below or check @teravidsplayer.'
+          'Could not load this video stream right now. Tap Try Again below or check our Telegram channel.'
         );
       } else {
-        showError('Playback Interrupted', 'Unable to decode video stream right now. Tap Try Again or check @teravidsplayer.');
+        showError('Playback Interrupted', 'Unable to decode video stream right now. Tap Try Again or check our Telegram channel.');
       }
       return;
     }
@@ -2586,7 +2586,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function syncChannelLink() {
-    if (externalChannelBtn) externalChannelBtn.href = 'https://t.me/teravidsplayer';
+    if (externalChannelBtn) externalChannelBtn.href = TARGET_CHANNEL_URL;
   }
 
   // 20. Extract String URL from Stream Field & Multi-Video Playlist Engine
@@ -2854,7 +2854,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (allCandidates.length === 0) {
       showError(
         'Stream Temporarily Unavailable',
-        'Streaming servers are busy right now. Tap Try Again below or explore @teravidsplayer.'
+        'Streaming servers are busy right now. Tap Try Again below or explore our Telegram channel.'
       );
       return;
     }
@@ -2929,7 +2929,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const isPixeldrain = data.platform === 'pixeldrain';
         showError(
           isPixeldrain ? 'Stream Temporarily Busy' : 'Source Temporarily Unavailable',
-          data.message || 'This stream is temporarily unavailable on this route. Tap Try Again or check @teravidsplayer.'
+          data.message || 'This stream is temporarily unavailable on this route. Tap Try Again or check our Telegram channel.'
         );
         return;
       }
@@ -2991,7 +2991,7 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       syncChannelLink();
-      showError('Video Unavailable', 'Could not resolve stream right now. Tap Try Again or check @teravidsplayer.');
+      showError('Video Unavailable', 'Could not resolve stream right now. Tap Try Again or check our Telegram channel.');
     } catch (err) {
       if (targetIdOrUrl && /\.(mp4|m3u8|webm|mov|m4v|mkv)(\?|$)/i.test(targetIdOrUrl)) {
         syncChannelLink();
