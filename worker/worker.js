@@ -2712,7 +2712,9 @@ async function checkTelegramChannelMembership(botToken, channelId, userId) {
     const data = await resp.json();
     if (data && data.ok && data.result) {
       const status = String(data.result.status || "").toLowerCase();
-      const isMember = ["creator", "administrator", "member", "restricted"].includes(status);
+      const isMember =
+        ["creator", "administrator", "member"].includes(status) ||
+        (status === "restricted" && data.result.is_member !== false);
       return { ok: true, member: isMember, status, transient: false };
     }
     const desc = String(data?.description || "").toLowerCase();
@@ -2898,7 +2900,7 @@ export default {
             JSON.stringify({
               verified: false,
               member: false,
-              channel: env.TARGET_CHANNEL_ID || DEFAULT_TARGET_CHANNEL,
+              channel: "Official Channel",
               reason: "missing_init_data",
               message: "Open inside Telegram Mini App to verify membership.",
             }),
@@ -2908,6 +2910,7 @@ export default {
 
         const rawTargetChannel = (env.TARGET_CHANNEL_ID || DEFAULT_TARGET_CHANNEL).trim();
         const targetChannel = rawTargetChannel.startsWith("https://t.me/") ? "" : rawTargetChannel;
+        const publicChannelLabel = "Official Channel";
         if (!botToken) {
           // Seamless Edge fallback: forward initData securely to Render Bot instance where BOT_TOKEN is hosted
           const renderUrl = (env.RENDER_URL || "https://teravidsplay.onrender.com").replace(/\/+$/, "");
@@ -2923,6 +2926,9 @@ export default {
             );
             const renderData = await renderResp.json().catch(() => null);
             if (renderData && typeof renderData.verified === "boolean") {
+              if ("channel" in renderData && /^-100\d+/.test(String(renderData.channel))) {
+                renderData.channel = publicChannelLabel;
+              }
               return new Response(JSON.stringify(renderData), {
                 status: renderResp.ok ? 200 : renderResp.status,
                 headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
@@ -2934,7 +2940,7 @@ export default {
             JSON.stringify({
               verified: false,
               member: false,
-              channel: targetChannel,
+              channel: publicChannelLabel,
               reason: "verifier_unavailable",
               message: "Membership verifier is temporarily busy. Please try again in a few seconds.",
             }),
@@ -2948,7 +2954,7 @@ export default {
             JSON.stringify({
               verified: false,
               member: false,
-              channel: targetChannel,
+              channel: publicChannelLabel,
               reason: check.reason || "unauthorized",
               message: "Invalid or expired Telegram Mini App session. Please reopen from @Teravidsplayerbot.",
             }),
@@ -2963,7 +2969,7 @@ export default {
               member: true,
               transient: false,
               status: "open",
-              channel: env.CHANNEL_INVITE_URL || DEFAULT_CHANNEL_INVITE_URL,
+              channel: publicChannelLabel,
               user: check.user,
             }),
             { status: 200, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } }
@@ -2977,7 +2983,7 @@ export default {
             member: Boolean(mem.member),
             transient: Boolean(mem.transient),
             status: mem.status || "unknown",
-            channel: targetChannel,
+            channel: publicChannelLabel,
             user: check.user,
           }),
           { status: 200, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } }
@@ -3031,6 +3037,23 @@ export default {
         }
 
         const chatId = msg.chat.id;
+        const chatType = msg.chat.type || "";
+        const rawWhTarget = (env.TARGET_CHANNEL_ID || DEFAULT_TARGET_CHANNEL).trim();
+        const whTarget = rawWhTarget.startsWith("https://t.me/") ? "" : rawWhTarget;
+        if (chatType === "channel") {
+          const unameMatch =
+            msg.chat.username && whTarget.startsWith("@") && `@${msg.chat.username}`.toLowerCase() === whTarget.toLowerCase();
+          if (!whTarget || (String(chatId) !== whTarget && !unameMatch)) {
+            return new Response("OK", { status: 200 });
+          }
+        } else if (chatType !== "private") {
+          return new Response("OK", { status: 200 });
+        } else if (whTarget && msg.from?.id) {
+          const subCheck = await checkTelegramChannelMembership(botToken, whTarget, msg.from.id);
+          if (subCheck.ok && !subCheck.member) {
+            return new Response("OK", { status: 200 });
+          }
+        }
         const extracted = extractTeraBoxUrl(msg);
         if (!extracted) {
           return new Response("OK", { status: 200 });

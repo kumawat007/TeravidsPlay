@@ -54,6 +54,29 @@ CHANNEL_INVITE_URL = (
     or (_raw_target_channel if _raw_target_channel.startswith("https://t.me/") else "")
     or "https://t.me/+DFD7QTVynJ01NGFl"
 ).strip()
+
+
+def _mask_channel_id(raw_id: Any) -> str:
+    """Masks private channel IDs in logs so raw -100... identifiers are never exposed."""
+    s = str(raw_id or "").strip()
+    if not s:
+        return "unset"
+    if len(s) <= 6:
+        return "***"
+    return f"{s[:4]}***{s[-2:]}"
+
+
+def _matches_target_channel(chat) -> bool:
+    """Allows channel post processing ONLY for the configured TARGET_CHANNEL_ID."""
+    target = (TARGET_CHANNEL_ID or "").strip()
+    if not target or not chat:
+        return False
+    if str(getattr(chat, "id", "")) == target:
+        return True
+    uname = (getattr(chat, "username", "") or "").strip()
+    if uname and target.startswith("@") and f"@{uname}".lower() == target.lower():
+        return True
+    return False
 _env_mini_app = os.getenv("MINI_APP_NAME")
 MINI_APP_NAME = (_env_mini_app if _env_mini_app is not None else "").strip()
 BOT_USERNAME_ENV = os.getenv("BOT_USERNAME", "").strip().lstrip("@")
@@ -949,29 +972,11 @@ def publish_resolved_bundle(chat_id, data: Dict[str, Any], title_hint: str = "")
 @bot.channel_post_handler(func=lambda msg: True, content_types=telebot.util.content_type_media)
 @bot.edited_channel_post_handler(func=lambda msg: True, content_types=telebot.util.content_type_media)
 def handle_channel_post(message: types.Message):
-    """Catches all supported links posted in the channel and replaces them with rich TeravidsPlay stream cards."""
-    logger.info(f"Incoming channel post in chat ID {message.chat.id}")
-    cmd_head = (message.text or "").strip().lower().split()[0].split("@")[0] if (message.text or "").strip() else ""
-    if cmd_head in ("/id", "/chatid"):
-        cid_msg = (
-            f"📌 <b>Channel ID Detected</b>\n\n"
-            f"• <b>Title:</b> {html.escape(message.chat.title or 'Private Channel')}\n"
-            f"• <b>Chat ID:</b> <code>{message.chat.id}</code>\n\n"
-            f"Render &amp; Cloudflare mein <code>TARGET_CHANNEL_ID={message.chat.id}</code> set karein."
-        )
-        sent_to_admin = False
-        for adm_id in ADMIN_USER_IDS:
-            try:
-                bot.send_message(int(adm_id), cid_msg, parse_mode="HTML")
-                sent_to_admin = True
-            except Exception:
-                pass
-        if not sent_to_admin:
-            try:
-                bot.reply_to(message, cid_msg, parse_mode="HTML")
-            except Exception:
-                pass
+    """Catches all supported links posted in the configured channel and replaces them with rich TeravidsPlay stream cards."""
+    if not _matches_target_channel(message.chat):
+        logger.warning(f"Ignoring post from unauthorized channel ({_mask_channel_id(getattr(message.chat, 'id', ''))})")
         return
+    logger.info(f"Incoming channel post in configured channel ({_mask_channel_id(message.chat.id)})")
     all_resolved_urls = extract_urls_from_message(message)
     pixeldrain_domains = (
         "pixeldrain.com", "www.pixeldrain.com",
@@ -1076,12 +1081,17 @@ def is_user_subscribed(user_id: int) -> bool:
         return True
     try:
         member = bot.get_chat_member(TARGET_CHANNEL_ID, user_id)
-        return member.status in ["creator", "administrator", "member", "restricted"]
+        status = getattr(member, "status", "")
+        if status in ("creator", "administrator", "member"):
+            return True
+        if status == "restricted":
+            return bool(getattr(member, "is_member", True))
+        return False
     except telebot.apihelper.ApiTelegramException as e:
         err_msg = str(e).lower()
         if any(tok in err_msg for tok in ("user_not_participant", "participant_id_invalid", "kicked", "left")):
             return False
-        logger.warning(f"Transient FSub API error for user {user_id}: {e}")
+        logger.warning(f"Transient FSub API error for user {user_id} (channel={_mask_channel_id(TARGET_CHANNEL_ID)}): {e}")
         return True
     except Exception as e:
         logger.warning(f"Unexpected FSub error for user {user_id}: {e}")
@@ -1220,7 +1230,7 @@ def handle_start(message: types.Message):
         "• Web Audio API 300% volume booster.\n"
         "• Double-tap 10s seek & Auto-resume.\n"
         "• Zero Ads & Zero Popups — everything plays inside Telegram Mini App!\n\n"
-        f"• <b>Target Channel:</b> <code>{html.escape(TARGET_CHANNEL_ID or 'Not Set')}</code>\n"
+        f"• <b>Official Channel:</b> {'✅ Connected' if TARGET_CHANNEL_ID else '⚠️ Not Set'}\n"
         "• <b>Status Check:</b> /status"
     )
     _reply_or_send(message, welcome_text, reply_markup=welcome_markup)
@@ -1240,72 +1250,26 @@ def handle_status(message: types.Message):
 
     bot_uname = get_resolved_bot_username()
     safe_player = html.escape(PLAYER_URL) if PLAYER_URL else ""
-    safe_channel = html.escape(TARGET_CHANNEL_ID or "Not Set")
+    channel_status = "✅ Connected (Protected)" if TARGET_CHANNEL_ID else "⚠️ Not Set"
     status_text = (
         "⚙️ <b>TeravidsPlay System Diagnostics</b>\n\n"
         "• <b>Engine:</b> 🚀 Multi-Video Edge + Folder Resolver (Active)\n"
         f"• <b>Web Player:</b> {'✅ ' + safe_player if safe_player else '⚠️ Not Set'}\n"
-        f"• <b>Target Channel:</b> <code>{safe_channel}</code>\n"
+        f"• <b>Official Channel:</b> {channel_status}\n"
         f"• <b>Bot Username:</b> @{html.escape(bot_uname)}\n"
     )
     _reply_or_send(message, status_text)
 
 
-def _extract_forwarded_channel(msg: Optional[types.Message]):
-    """Extracts forwarded channel chat across old (forward_from_chat) and Bot API 7+ (forward_origin) payloads."""
-    if not msg:
-        return None
-    fchat = getattr(msg, "forward_from_chat", None)
-    if fchat and getattr(fchat, "type", "") == "channel":
-        return fchat
-    origin = getattr(msg, "forward_origin", None)
-    ochat = getattr(origin, "chat", None) if origin else None
-    if ochat and getattr(ochat, "type", "") == "channel":
-        return ochat
-    return None
-
-
-@bot.my_chat_member_handler()
-def handle_my_chat_member(update: types.ChatMemberUpdated):
-    """Logs numeric -100... chat ID and notifies configured admins when the bot joins a channel."""
-    try:
-        chat = update.chat
-        new_status = getattr(getattr(update, "new_chat_member", None), "status", "")
-        if chat and getattr(chat, "type", "") == "channel" and new_status in ("administrator", "member"):
-            logger.info(f"[ChannelJoined] status={new_status} title={chat.title!r} chat_id={chat.id}")
-            notice = (
-                f"✅ <b>Bot Added to Channel ({html.escape(new_status)})</b>\n\n"
-                f"• <b>Title:</b> {html.escape(chat.title or 'Channel')}\n"
-                f"• <b>Chat ID:</b> <code>{chat.id}</code>\n\n"
-                f"Render &amp; Cloudflare mein <code>TARGET_CHANNEL_ID={chat.id}</code> set karein."
-            )
-            for adm_id in ADMIN_USER_IDS:
-                try:
-                    bot.send_message(int(adm_id), notice, parse_mode="HTML")
-                except Exception:
-                    pass
-    except Exception as e:
-        logger.warning(f"my_chat_member handler notice: {e}")
-
-
 @bot.message_handler(commands=["id", "chatid"])
 def handle_chat_id(message: types.Message):
-    """Helps admins fetch private channel numeric -100... Chat IDs cleanly."""
-    fchat = _extract_forwarded_channel(message.reply_to_message) or _extract_forwarded_channel(message)
-    if fchat:
-        _reply_or_send(
-            message,
-            f"📌 <b>Forwarded Channel Detected</b>\n\n"
-            f"• <b>Title:</b> {html.escape(fchat.title or 'Channel')}\n"
-            f"• <b>Channel Chat ID:</b> <code>{fchat.id}</code>\n\n"
-            f"Render &amp; Cloudflare mein <code>TARGET_CHANNEL_ID={fchat.id}</code> set karein.",
-            parse_mode="HTML",
-        )
+    """Returns only the caller's own Telegram User ID cleanly without disclosing private channel IDs."""
+    if message.chat.type != "private":
         return
+    uid = message.from_user.id if message.from_user else message.chat.id
     _reply_or_send(
         message,
-        f"🆔 <b>Current Chat ID:</b> <code>{message.chat.id}</code>\n\n"
-        f"💡 Private channel ka <code>-100...</code> ID nikalne ke liye us channel ki koi post yahan forward karke uspe <code>/id</code> reply karein (ya bot ko channel mein Admin banakar wahan <code>/id</code> likhein).",
+        f"🆔 <b>Your Telegram ID:</b> <code>{uid}</code>",
         parse_mode="HTML",
     )
 
@@ -1313,8 +1277,10 @@ def handle_chat_id(message: types.Message):
 @bot.message_handler(func=lambda msg: True, content_types=telebot.util.content_type_media)
 def handle_private_post(message: types.Message):
     """Handles video & folder links sent to the bot in private DM (admin-only channel sync)."""
+    if message.chat.type != "private":
+        return
     uid = message.from_user.id if message.from_user else None
-    if message.chat.type == "private" and uid is not None and not is_user_subscribed(uid):
+    if uid is not None and not is_user_subscribed(uid):
         _reply_or_send(
             message,
             FORCE_SUB_TEXT,
@@ -1374,9 +1340,9 @@ def handle_private_post(message: types.Message):
                 try:
                     target = int(TARGET_CHANNEL_ID) if TARGET_CHANNEL_ID.lstrip("-").isdigit() else TARGET_CHANNEL_ID
                     publish_resolved_bundle(target, bundle, title_hint=title_hint)
-                    logger.info(f"Admin {uid} published direct stream link to channel {TARGET_CHANNEL_ID}")
+                    logger.info(f"Admin {uid} published direct stream link to configured channel ({_mask_channel_id(TARGET_CHANNEL_ID)})")
                 except Exception as e:
-                    logger.error(f"Failed to publish direct link to channel {TARGET_CHANNEL_ID}: {e}")
+                    logger.error(f"Failed to publish direct link to configured channel ({_mask_channel_id(TARGET_CHANNEL_ID)}): {e}")
             publish_resolved_bundle(message.chat.id, bundle, title_hint=title_hint)
 
         for raw_url in urls:
@@ -1434,9 +1400,9 @@ def handle_private_post(message: types.Message):
                 try:
                     target = int(TARGET_CHANNEL_ID) if TARGET_CHANNEL_ID.lstrip("-").isdigit() else TARGET_CHANNEL_ID
                     publish_resolved_bundle(target, data, title_hint=title_hint)
-                    logger.info(f"Admin {uid} published link to channel {TARGET_CHANNEL_ID}")
+                    logger.info(f"Admin {uid} published link to configured channel ({_mask_channel_id(TARGET_CHANNEL_ID)})")
                 except Exception as e:
-                    logger.error(f"Failed to publish to channel {TARGET_CHANNEL_ID}: {e}")
+                    logger.error(f"Failed to publish to configured channel ({_mask_channel_id(TARGET_CHANNEL_ID)}): {e}")
 
             publish_resolved_bundle(message.chat.id, data, title_hint=title_hint)
     finally:
@@ -1532,12 +1498,12 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
             body = json.loads(raw_body.decode("utf-8"))
             init_data = body.get("initData", "") if isinstance(body, dict) else ""
             ok, user_data, reason = verify_telegram_init_data(init_data)
-            target_chan = TARGET_CHANNEL_ID or CHANNEL_INVITE_URL
+            public_channel_label = "Official Channel"
             if not ok or not user_data:
                 self._send_json_bytes(403, json.dumps({
                     "verified": False,
                     "member": False,
-                    "channel": target_chan,
+                    "channel": public_channel_label,
                     "reason": reason,
                 }).encode("utf-8"))
                 return
@@ -1546,7 +1512,7 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
             self._send_json_bytes(200, json.dumps({
                 "verified": True,
                 "member": bool(is_member),
-                "channel": target_chan,
+                "channel": public_channel_label,
                 "user": user_data,
             }).encode("utf-8"))
         except Exception:
@@ -1684,7 +1650,7 @@ if __name__ == "__main__":
                 skip_pending=True,
                 timeout=20,
                 long_polling_timeout=20,
-                allowed_updates=["message", "edited_message", "channel_post", "edited_channel_post", "callback_query", "my_chat_member"],
+                allowed_updates=["message", "edited_message", "channel_post", "edited_channel_post", "callback_query"],
                 restart_on_change=False,
             )
         except telebot.apihelper.ApiTelegramException as e:
