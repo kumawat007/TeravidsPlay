@@ -341,6 +341,11 @@ document.addEventListener('DOMContentLoaded', () => {
     return `${WORKER_BASE}/?${params.toString()}`;
   }
 
+  function cleanSharePwd(raw) {
+    const s = String(raw || '').trim();
+    return /^[a-zA-Z0-9_-]{1,16}$/.test(s) ? s : '';
+  }
+
   function normalizeSurlToken(rawVal) {
     if (!rawVal) return '';
     try {
@@ -399,6 +404,22 @@ document.addEventListener('DOMContentLoaded', () => {
           const idxNum = parseInt(tok.slice(2, firstSep), 10);
           const surlVal = tok.slice(firstSep + 1);
           if (Number.isFinite(idxNum) && surlVal) return { surl: surlVal, idx: idxNum };
+        }
+      }
+      if (tok.startsWith('k')) {
+        const mK = tok.match(/^k(\d{2})(\d{2})(\d+)_(.+)$/);
+        if (mK) {
+          const surlLen = parseInt(mK[1], 10);
+          const pwdLen = parseInt(mK[2], 10);
+          const idxNum = parseInt(mK[3], 10);
+          const rest = mK[4];
+          if (Number.isFinite(surlLen) && Number.isFinite(pwdLen) && surlLen > 0 && pwdLen > 0 && rest.length >= surlLen + pwdLen) {
+            const surlVal = rest.slice(0, surlLen);
+            const pwdVal = cleanSharePwd(rest.slice(surlLen, surlLen + pwdLen));
+            const dirB64 = rest.slice(surlLen + pwdLen);
+            const dirVal = dirB64 ? '/' + fromBase64Url(dirB64).replace(/^\/+/, '') : '';
+            return { surl: surlVal, pwd: pwdVal, dirPath: dirVal, idx: Number.isFinite(idxNum) ? idxNum : 0 };
+          }
         }
       }
       if (tok.startsWith('f')) {
@@ -464,10 +485,19 @@ document.addEventListener('DOMContentLoaded', () => {
     return {};
   }
 
-  function encodeCompactStartToken({ surl = '', dirPath = '', idx = 0, stream = '' } = {}) {
+  function encodeCompactStartToken({ surl = '', dirPath = '', idx = 0, stream = '', pwd = '' } = {}) {
     const idxNum = Number.isFinite(Number(idx)) && Number(idx) > 0 ? Math.floor(Number(idx)) : 0;
+    const cleanPwd = cleanSharePwd(pwd);
     if (surl && /^[a-zA-Z0-9_-]{6,50}$/.test(surl)) {
       const cleanDir = String(dirPath || '').trim().replace(/^\/+/, '');
+      if (cleanPwd) {
+        if (cleanDir) {
+          const kDirTok = `k${String(surl.length).padStart(2, '0')}${String(cleanPwd.length).padStart(2, '0')}${idxNum}_${surl}${cleanPwd}${toBase64Url(cleanDir)}`;
+          if (kDirTok.length <= 64) return kDirTok;
+        }
+        const kTok = `k${String(surl.length).padStart(2, '0')}${String(cleanPwd.length).padStart(2, '0')}${idxNum}_${surl}${cleanPwd}`;
+        if (kTok.length <= 64) return kTok;
+      }
       if (cleanDir) {
         const fTok = `f${String(surl.length).padStart(2, '0')}${idxNum}_${surl}${toBase64Url(cleanDir)}`;
         if (fTok.length <= 64) return fTok;
@@ -529,6 +559,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const rawInputUrl = urlParams.get('url') || decodedStart.url || '';
   const rawPathParam = urlParams.get('path') || decodedStart.dirPath || '';
+  const rawPwdParam = cleanSharePwd(urlParams.get('pwd') || urlParams.get('password') || urlParams.get('code') || decodedStart.pwd || '');
   const requestedIdxRaw = parseInt(urlParams.get('idx') || String(decodedStart.idx || 0), 10);
   const requestedIdx = Number.isFinite(requestedIdxRaw) && requestedIdxRaw >= 0 ? requestedIdxRaw : 0;
   const requestedFid = (urlParams.get('fid') || '').trim();
@@ -574,6 +605,7 @@ document.addEventListener('DOMContentLoaded', () => {
       dirPath: activeDirPath,
       idx: activeVideoIndex || requestedIdx,
       stream: streamUrl || (isSafeHttpUrl(resolveInput) ? resolveInput : ''),
+      pwd: rawPwdParam,
     });
     if (MINI_APP_NAME && MINI_APP_NAME.toLowerCase() !== 'main') {
       return `https://t.me/${BOT_USERNAME}/${MINI_APP_NAME}?startapp=${encodeURIComponent(compact)}`;
@@ -969,8 +1001,19 @@ document.addEventListener('DOMContentLoaded', () => {
   function normalizeUserPastedLink(rawInput) {
     let val = String(rawInput || '').trim();
     if (!val) return { error: 'Please paste a cloud video URL (e.g., TeraBox, Pixeldrain, Qu.ax, Catbox.moe, or direct .mp4).' };
+    let pastedPwd = '';
+    const extraCodeMatch = val.match(/(?:^|\s)(?:pass(?:word|code|port)?|pwd|code)\s*[:=\-]?\s*([A-Za-z0-9_-]{2,16})\b/i);
+    if (extraCodeMatch) {
+      pastedPwd = cleanSharePwd(extraCodeMatch[1]);
+    }
+    const urlInText = val.match(/https?:\/\/[^\s<>'"]+/i);
+    if (urlInText) {
+      val = urlInText[0];
+    }
     if (/^(?:(?:cb|pd|pl)_[a-zA-Z0-9_-]{4,24}|[a-zA-Z0-9_-]{12,50})$/.test(val)) {
-      return { playerUrl: `${window.location.origin}/?v=${encodeURIComponent(val)}` };
+      const bareParams = new URLSearchParams({ v: val });
+      if (pastedPwd) bareParams.set('pwd', pastedPwd);
+      return { playerUrl: `${window.location.origin}/?${bareParams.toString()}` };
     }
     if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(val) && /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\//.test(val)) {
       val = `https://${val}`;
@@ -980,6 +1023,13 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     try {
       const parsed = new URL(val);
+      const urlPwd = cleanSharePwd(
+        parsed.searchParams.get('pwd') ||
+        parsed.searchParams.get('password') ||
+        parsed.searchParams.get('passcode') ||
+        parsed.searchParams.get('code') ||
+        pastedPwd
+      );
       const token = normalizeSurlToken(val);
       const isDirectFile = /\.(mp4|m3u8|webm|mov|m4v|mkv)(\?|$)/i.test(parsed.pathname);
       const isResolverHost = hostMatchesList(parsed.hostname, [
@@ -994,9 +1044,12 @@ document.addEventListener('DOMContentLoaded', () => {
         const params = new URLSearchParams({ v: token });
         const dirVal = parsed.searchParams.get('path') || parsed.searchParams.get('dir') || '';
         if (dirVal) params.set('path', dirVal);
+        if (urlPwd) params.set('pwd', urlPwd);
         return { playerUrl: `${window.location.origin}/?${params.toString()}` };
       }
-      return { playerUrl: `${window.location.origin}/?url=${encodeURIComponent(val)}` };
+      const fallbackUrl = new URLSearchParams({ url: val });
+      if (urlPwd) fallbackUrl.set('pwd', urlPwd);
+      return { playerUrl: `${window.location.origin}/?${fallbackUrl.toString()}` };
     } catch (e) {
       return { error: 'Enter a valid cloud video link.' };
     }
@@ -2892,6 +2945,9 @@ document.addEventListener('DOMContentLoaded', () => {
       if (rawPathParam && !/path=/i.test(targetIdOrUrl)) {
         resolveParams.set('path', rawPathParam);
       }
+      if (rawPwdParam && !/[?&#](?:pwd|password|passcode)=/i.test(targetIdOrUrl)) {
+        resolveParams.set('pwd', rawPwdParam);
+      }
       if (bypassCache) {
         resolveParams.set('fresh', '1');
       }
@@ -2909,6 +2965,15 @@ document.addEventListener('DOMContentLoaded', () => {
         const canonical = normalizeSurlToken(String(data.surl));
         if (canonical) resolvedSurl = canonical;
         refreshGateDeepLink();
+      }
+
+      if (data?.requires_pwd) {
+        syncChannelLink();
+        showError(
+          'Password Protected Link',
+          data.message || 'This TeraBox link is password protected. Open it with ?pwd=XXXX and tap Try Again.'
+        );
+        return;
       }
 
       if (data?.requires_auth_api) {

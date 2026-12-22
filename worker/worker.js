@@ -300,6 +300,40 @@ function extractSharePath(input) {
   }
 }
 
+function cleanSharePwd(raw = "") {
+  const s = String(raw || "").replace(/\s+/g, "").trim();
+  return /^[A-Za-z0-9_-]{1,16}$/.test(s) ? s : "";
+}
+
+function extractSharePwdFromInput(input = "") {
+  const str = String(input || "").trim();
+  if (!str) return "";
+  try {
+    const u = new URL(str);
+    for (const key of ["pwd", "password", "passcode", "code"]) {
+      const val = cleanSharePwd(u.searchParams.get(key) || "");
+      if (val) return val;
+    }
+    if (u.hash && u.hash.length > 1) {
+      const hParams = new URLSearchParams(u.hash.replace(/^#/, ""));
+      for (const key of ["pwd", "password", "passcode", "code"]) {
+        const val = cleanSharePwd(hParams.get(key) || "");
+        if (val) return val;
+      }
+    }
+  } catch (e) {
+    const m = str.match(/[?&#](?:pwd|password|passcode|code)=([A-Za-z0-9_-]{1,16})/i);
+    if (m && m[1]) return cleanSharePwd(m[1]);
+  }
+  return "";
+}
+
+function extractMessagePasscode(msg = {}) {
+  const text = String(msg?.text || msg?.caption || "").replace(/https?:\/\/[^\s<>"']+/g, " ");
+  const m = text.match(/(?:pass(?:word|code|port)?|pwd|extraction\s*code|extract\s*code|code)\s*[:=\-]?\s*([A-Za-z0-9_-]{2,16})\b/i);
+  return m && m[1] ? cleanSharePwd(m[1]) : "";
+}
+
 /**
  * Extracts raw token, normalized TeraBox share (/s/1...) + shorturl (?surl=...), and folder path.
  * Properly strips the leading '1' from 23+ char share IDs (even with '-' or '_'),
@@ -345,8 +379,9 @@ function parseSurlTokens(input) {
     : (cameFromQuery || !rawToken.startsWith("1") ? "1" + rawToken : rawToken);
   const shortToken = hasAddedOnePrefix ? rawToken.slice(1) : rawToken;
   const dirPath = extractSharePath(str);
+  const pwd = extractSharePwdFromInput(str);
 
-  return { rawToken, shareToken, shortToken, dirPath };
+  return { rawToken, shareToken, shortToken, dirPath, pwd };
 }
 
 function formatBytes(bytes) {
@@ -813,11 +848,106 @@ async function probeAuthenticatedHlsStream({
   return "";
 }
 
-async function resolveTeraBoxWithAccountCookie(shareToken, shortToken, dirPath, ndus, cookieSlot, debugLogs = []) {
+async function verifyTeraBoxSharePassword({
+  baseHost = "https://www.1024terabox.com",
+  cleanShort = "",
+  surlParam = "",
+  jsToken = "",
+  pwd = "",
+  jar = null,
+  cleanNdus = "",
+  cookieSlot = 0,
+  debugLogs = [],
+}) {
+  const out = { verified: false, wrongPwd: false, authError: false, randsk: "" };
+  const passcode = cleanSharePwd(pwd);
+  if (!passcode || !cleanShort) return out;
+
+  const surlCandidates = [cleanShort, surlParam].filter((v, idx, arr) => v && arr.indexOf(v) === idx);
+  for (const surlTry of surlCandidates) {
+    const query = new URLSearchParams({
+      app_id: "250528",
+      web: "1",
+      channel: "dubox",
+      clienttype: "0",
+      surl: surlTry,
+    });
+    if (jsToken) query.set("jsToken", jsToken);
+    const body = new URLSearchParams({ pwd: passcode, vcode: "", vcode_str: "" });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    try {
+      const resp = await fetch(`${baseHost}/share/verify?${query.toString()}`, {
+        method: "POST",
+        headers: {
+          "User-Agent": DEFAULT_UA,
+          "Content-Type": "application/x-www-form-urlencoded",
+          Accept: "application/json, text/plain, */*",
+          Referer: `${baseHost}/sharing/init?surl=${encodeURIComponent(cleanShort)}`,
+          Origin: baseHost,
+          Cookie: formatJarCookieHeader(jar),
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        body: body.toString(),
+        signal: controller.signal,
+      });
+      mergeSetCookiesIntoJar(resp.headers, jar);
+      if (cleanNdus) jar.set("ndus", cleanNdus);
+      if (resp.status === 401 || resp.status === 403 || resp.status === 429) {
+        out.authError = true;
+        debugLogs.push(`pool-${cookieSlot + 1}:verify_http_${resp.status}`);
+        return out;
+      }
+      const data = await resp.json().catch(() => null);
+      if (!data || typeof data !== "object") continue;
+      const errno = Number(data.errno ?? -1);
+      if (errno === -6) {
+        out.authError = true;
+        debugLogs.push(`pool-${cookieSlot + 1}:verify_errno_-6`);
+        return out;
+      }
+      if (errno === 0) {
+        const randskVal = String(data.randsk || jar.get("randsk") || jar.get("BDCLND") || "");
+        if (randskVal) {
+          jar.set("randsk", randskVal);
+          jar.set("BDCLND", randskVal);
+        }
+        out.verified = true;
+        out.randsk = randskVal;
+        debugLogs.push(`pool-${cookieSlot + 1}:verify_ok`);
+        return out;
+      }
+      if (errno === -12 || errno === -62) {
+        out.wrongPwd = true;
+        debugLogs.push(`pool-${cookieSlot + 1}:verify_wrong_pwd_${errno}`);
+        return out;
+      }
+      debugLogs.push(`pool-${cookieSlot + 1}:verify_errno_${errno}`);
+      if (errno !== -9) return out;
+    } catch (e) {
+      debugLogs.push(`pool-${cookieSlot + 1}:verify_err`);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return out;
+}
+
+async function resolveTeraBoxWithAccountCookie(
+  shareToken,
+  shortToken,
+  dirPath,
+  ndus,
+  cookieSlot,
+  debugLogs = [],
+  sharePwd = "",
+  defaultPwd = "1234"
+) {
   const result = {
     success: false,
     metadata_only: true,
     authError: false,
+    wrongPwd: false,
     slot: cookieSlot,
     videos: [],
   };
@@ -838,6 +968,9 @@ async function resolveTeraBoxWithAccountCookie(shareToken, shortToken, dirPath, 
   let timestamp = "";
   let shareid = "";
   let uk = "";
+  let rawItems = [];
+  let lastErrno = null;
+  let sawPwdLock = false;
 
   // Step A: /sharing/embed with authenticated ndus cookie to mint jsToken + session cookies
   const embedController = new AbortController();
@@ -889,62 +1022,69 @@ async function resolveTeraBoxWithAccountCookie(shareToken, shortToken, dirPath, 
     clearTimeout(embedTimer);
   }
 
-  // Step B: /api/shorturlinfo -> obtain sign, timestamp, shareid, uk, file list
-  let rawItems = [];
-  const infoQuery = new URLSearchParams({
-    app_id: "250528",
-    web: "1",
-    channel: "dubox",
-    clienttype: "0",
-    shorturl: surlParam,
-    root: "1",
-  });
-  if (jsToken) infoQuery.set("jsToken", jsToken);
-
-  const infoController = new AbortController();
-  const infoTimer = setTimeout(() => infoController.abort(), 6500);
-  try {
-    const infoResp = await fetch(`${baseHost}/api/shorturlinfo?${infoQuery.toString()}`, {
-      headers: {
-        "User-Agent": DEFAULT_UA,
-        Accept: "application/json, text/plain, */*",
-        Referer: `${baseHost}/sharing/embed?surl=${encodeURIComponent(surlParam)}`,
-        Cookie: formatJarCookieHeader(jar),
-        "X-Requested-With": "XMLHttpRequest",
-      },
-      signal: infoController.signal,
+  const runShortUrlInfoStep = async () => {
+    const infoQuery = new URLSearchParams({
+      app_id: "250528",
+      web: "1",
+      channel: "dubox",
+      clienttype: "0",
+      shorturl: surlParam,
+      root: "1",
     });
-    mergeSetCookiesIntoJar(infoResp.headers, jar);
-    jar.set("ndus", cleanNdus);
-    if (infoResp.status === 401 || infoResp.status === 403 || infoResp.status === 429) {
-      result.authError = true;
-      debugLogs.push(`pool-${cookieSlot + 1}:shorturlinfo_http_${infoResp.status}`);
-      return result;
-    }
-    const infoData = await infoResp.json().catch(() => null);
-    if (infoData && typeof infoData === "object") {
-      if (Number(infoData.errno) === -6) {
-        result.authError = true;
-        debugLogs.push(`pool-${cookieSlot + 1}:shorturlinfo_errno_-6`);
-        return result;
-      }
-      if (infoData.sign) sign = String(infoData.sign);
-      if (infoData.timestamp) timestamp = String(infoData.timestamp);
-      if (infoData.shareid) shareid = String(infoData.shareid);
-      if (infoData.uk) uk = String(infoData.uk);
-      if (infoData.randsk && !jar.get("randsk")) jar.set("randsk", String(infoData.randsk));
-      if (Array.isArray(infoData.list) && infoData.list.length > 0 && !dirPath) {
-        rawItems = infoData.list;
-      }
-    }
-  } catch (e) {
-    debugLogs.push(`pool-${cookieSlot + 1}:shorturlinfo_err`);
-  } finally {
-    clearTimeout(infoTimer);
-  }
+    if (jsToken) infoQuery.set("jsToken", jsToken);
+    const activeRandsk = jar.get("randsk") || jar.get("BDCLND") || "";
+    if (activeRandsk) infoQuery.set("randsk", activeRandsk);
 
-  // Step C: /share/list -> ensure complete video entries (especially for folders/dirPath)
-  if (rawItems.length === 0 || dirPath || !rawItems.some((it) => isVideoShareEntry(it))) {
+    const infoController = new AbortController();
+    const infoTimer = setTimeout(() => infoController.abort(), 6500);
+    try {
+      const infoResp = await fetch(`${baseHost}/api/shorturlinfo?${infoQuery.toString()}`, {
+        headers: {
+          "User-Agent": DEFAULT_UA,
+          Accept: "application/json, text/plain, */*",
+          Referer: `${baseHost}/sharing/embed?surl=${encodeURIComponent(surlParam)}`,
+          Cookie: formatJarCookieHeader(jar),
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        signal: infoController.signal,
+      });
+      mergeSetCookiesIntoJar(infoResp.headers, jar);
+      jar.set("ndus", cleanNdus);
+      if (infoResp.status === 401 || infoResp.status === 403 || infoResp.status === 429) {
+        result.authError = true;
+        debugLogs.push(`pool-${cookieSlot + 1}:shorturlinfo_http_${infoResp.status}`);
+        return false;
+      }
+      const infoData = await infoResp.json().catch(() => null);
+      if (infoData && typeof infoData === "object") {
+        const infoErrno = Number(infoData.errno ?? 0);
+        lastErrno = infoErrno;
+        if (infoErrno === -6) {
+          result.authError = true;
+          debugLogs.push(`pool-${cookieSlot + 1}:shorturlinfo_errno_-6`);
+          return false;
+        }
+        if ([400141, -9, -12, 12, 2].includes(infoErrno) || infoData.need_pwd) {
+          sawPwdLock = true;
+        }
+        if (infoData.sign) sign = String(infoData.sign);
+        if (infoData.timestamp) timestamp = String(infoData.timestamp);
+        if (infoData.shareid) shareid = String(infoData.shareid);
+        if (infoData.uk) uk = String(infoData.uk);
+        if (infoData.randsk && !jar.get("randsk")) jar.set("randsk", String(infoData.randsk));
+        if (Array.isArray(infoData.list) && infoData.list.length > 0 && !dirPath) {
+          rawItems = infoData.list;
+        }
+      }
+    } catch (e) {
+      debugLogs.push(`pool-${cookieSlot + 1}:shorturlinfo_err`);
+    } finally {
+      clearTimeout(infoTimer);
+    }
+    return true;
+  };
+
+  const runShareListStep = async () => {
     const firstDir = !dirPath && rawItems.length === 1 && Number(rawItems[0]?.isdir) === 1 ? rawItems[0].path : "";
     const targetDir = dirPath || firstDir || "/";
     const listQuery = new URLSearchParams({
@@ -962,6 +1102,9 @@ async function resolveTeraBoxWithAccountCookie(shareToken, shortToken, dirPath, 
       site_referer: `${baseHost}/`,
     });
     if (jsToken) listQuery.set("jsToken", jsToken);
+    const activeRandsk = jar.get("randsk") || jar.get("BDCLND") || "";
+    if (activeRandsk) listQuery.set("randsk", activeRandsk);
+
     const listController = new AbortController();
     const listTimer = setTimeout(() => listController.abort(), 6500);
     try {
@@ -980,14 +1123,19 @@ async function resolveTeraBoxWithAccountCookie(shareToken, shortToken, dirPath, 
       if (listResp.status === 401 || listResp.status === 403 || listResp.status === 429) {
         result.authError = true;
         debugLogs.push(`pool-${cookieSlot + 1}:sharelist_http_${listResp.status}`);
-        return result;
+        return false;
       }
       const listData = await listResp.json().catch(() => null);
       if (listData && typeof listData === "object") {
-        if (Number(listData.errno) === -6) {
+        const listErrno = Number(listData.errno ?? 0);
+        lastErrno = listErrno;
+        if (listErrno === -6) {
           result.authError = true;
           debugLogs.push(`pool-${cookieSlot + 1}:sharelist_errno_-6`);
-          return result;
+          return false;
+        }
+        if ([400141, -9, -12, 12, 2].includes(listErrno)) {
+          sawPwdLock = true;
         }
         if (listData.share_id && !shareid) shareid = String(listData.share_id);
         if (listData.uk && !uk) uk = String(listData.uk);
@@ -1002,6 +1150,68 @@ async function resolveTeraBoxWithAccountCookie(shareToken, shortToken, dirPath, 
       debugLogs.push(`pool-${cookieSlot + 1}:sharelist_err`);
     } finally {
       clearTimeout(listTimer);
+    }
+    return true;
+  };
+
+  // If caller already supplied an explicit passcode (?pwd=...), unlock BEFORE first info/list fetch
+  const explicitPwd = cleanSharePwd(sharePwd);
+  const autoFallbackPwd = cleanSharePwd(defaultPwd) || "1234";
+  if (explicitPwd) {
+    const vExplicit = await verifyTeraBoxSharePassword({
+      baseHost,
+      cleanShort,
+      surlParam,
+      jsToken,
+      pwd: explicitPwd,
+      jar,
+      cleanNdus,
+      cookieSlot,
+      debugLogs,
+    });
+    if (vExplicit.authError) {
+      result.authError = true;
+      return result;
+    }
+    if (vExplicit.wrongPwd) {
+      result.wrongPwd = true;
+      return result;
+    }
+  }
+
+  // Step B: /api/shorturlinfo
+  if (!(await runShortUrlInfoStep())) return result;
+
+  // Step C: /share/list -> ensure complete video entries (folders/dirPath)
+  if (rawItems.length === 0 || dirPath || !rawItems.some((it) => isVideoShareEntry(it))) {
+    if (!(await runShareListStep())) return result;
+  }
+
+  // Step D: Password-protected link fallback (auto-unlock using default passcode e.g. '1234' when locked/empty)
+  if (!explicitPwd && autoFallbackPwd && (rawItems.length === 0 || !sign || !shareid || sawPwdLock)) {
+    const vAuto = await verifyTeraBoxSharePassword({
+      baseHost,
+      cleanShort,
+      surlParam,
+      jsToken,
+      pwd: autoFallbackPwd,
+      jar,
+      cleanNdus,
+      cookieSlot,
+      debugLogs,
+    });
+    if (vAuto.authError) {
+      result.authError = true;
+      return result;
+    }
+    if (vAuto.wrongPwd) {
+      result.wrongPwd = true;
+    } else if (vAuto.verified) {
+      rawItems = [];
+      if (!(await runShortUrlInfoStep())) return result;
+      if (rawItems.length === 0 || dirPath || !rawItems.some((it) => isVideoShareEntry(it))) {
+        if (!(await runShareListStep())) return result;
+      }
     }
   }
 
@@ -1977,7 +2187,7 @@ function mergeVideoMetadataFallbacks(videos, fallbackList) {
  * Eliminates the 4x Iteraplay burst (1 candidate first + 1 backup on non-429 failure)
  * and leverages parallel 1024terabox /share/list + Cloudflare Cache API.
  */
-async function resolveTeraBoxStream(surlOrUrl, env = {}, ctx = null, bypassCache = false) {
+async function resolveTeraBoxStream(surlOrUrl, env = {}, ctx = null, bypassCache = false, explicitPwd = "") {
   const rawInput = (surlOrUrl || "").trim();
   const aliasUrl = parsePlatformAlias(rawInput);
   const inputToProcess = aliasUrl || rawInput;
@@ -2035,8 +2245,10 @@ async function resolveTeraBoxStream(surlOrUrl, env = {}, ctx = null, bypassCache
     return { success: false, rejected: true, message: "Invalid TeraBox link or token", debug: [] };
   }
 
-  const { shareToken, shortToken, dirPath } = tokens;
-  const cacheKeyUrl = `https://teravidsplay-cache.internal/v2/resolve?surl=${encodeURIComponent(shareToken)}&dir=${encodeURIComponent(dirPath || "")}`;
+  const { shareToken, shortToken, dirPath, pwd: urlPwd } = tokens;
+  const sharePwd = cleanSharePwd(explicitPwd || urlPwd || "");
+  const defaultPwd = cleanSharePwd(env.DEFAULT_TERABOX_PWD || "1234") || "1234";
+  const cacheKeyUrl = `https://teravidsplay-cache.internal/v2/resolve?surl=${encodeURIComponent(shareToken)}&dir=${encodeURIComponent(dirPath || "")}&pwd=${encodeURIComponent(sharePwd)}`;
 
   if (!bypassCache && typeof caches !== "undefined" && caches.default) {
     try {
@@ -2059,6 +2271,7 @@ async function resolveTeraBoxStream(surlOrUrl, env = {}, ctx = null, bypassCache
   const debugLogs = [];
   const ndusPool = getNdusPool(env);
   let poolMetaFallback = null;
+  let sawWrongPwd = false;
   if (ndusPool.length > 0) {
     const startIdx = hashTokenSeed(shareToken) % ndusPool.length;
     const healthySlots = [];
@@ -2078,10 +2291,17 @@ async function resolveTeraBoxStream(surlOrUrl, env = {}, ctx = null, bypassCache
         dirPath,
         ndus,
         slot,
-        debugLogs
+        debugLogs,
+        sharePwd,
+        defaultPwd
       );
       if (attempt.authError) {
         markNdusCooldown(ndus);
+        continue;
+      }
+      if (attempt.wrongPwd) {
+        sawWrongPwd = true;
+        if (sharePwd) break;
         continue;
       }
       const hasPlayable =
@@ -2094,6 +2314,7 @@ async function resolveTeraBoxStream(surlOrUrl, env = {}, ctx = null, bypassCache
           success: true,
           surl: shareToken,
           dirPath: dirPath || "",
+          ...(sharePwd ? { pwd: sharePwd } : {}),
           videos: attempt.videos,
           source: `terabox-account-pool-${slot + 1}`,
           debug: debugLogs,
@@ -2129,8 +2350,9 @@ async function resolveTeraBoxStream(surlOrUrl, env = {}, ctx = null, bypassCache
   if (dirPath && /^https?:\/\//i.test(expanded) && isAllowedProxyUrl(expanded)) {
     pushUnique(expanded);
   }
-  pushUnique(`https://1024terabox.com/s/${shareToken}`);
-  pushUnique(`https://terabox.com/s/${shareToken}`);
+  const pwdQuery = sharePwd ? `?pwd=${encodeURIComponent(sharePwd)}` : "";
+  pushUnique(`https://1024terabox.com/s/${shareToken}${pwdQuery}`);
+  pushUnique(`https://terabox.com/s/${shareToken}${pwdQuery}`);
   if (/^https?:\/\//i.test(expanded) && isAllowedProxyUrl(expanded)) {
     pushUnique(expanded);
   }
@@ -2271,6 +2493,20 @@ async function resolveTeraBoxStream(surlOrUrl, env = {}, ctx = null, bypassCache
         size: Number(lead.size || 0),
         thumbnailUrl: lead.thumbnailUrl || "",
       },
+      debug: debugLogs,
+    };
+  }
+
+  if (sawWrongPwd) {
+    return {
+      success: false,
+      requires_pwd: true,
+      surl: shareToken,
+      dirPath,
+      message: sharePwd
+        ? "Incorrect extraction code for this TeraBox link. Verify ?pwd=XXXX and try again."
+        : "This TeraBox link requires a custom extraction password (?pwd=XXXX).",
+      partial_metadata: null,
       debug: debugLogs,
     };
   }
@@ -2560,10 +2796,19 @@ function toBase64Url(str) {
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
-function encodeCompactStartToken({ surl = "", dirPath = "", idx = 0, streamUrl = "" } = {}) {
+function encodeCompactStartToken({ surl = "", dirPath = "", idx = 0, streamUrl = "", pwd = "" } = {}) {
   const idxNum = Number.isFinite(Number(idx)) && Number(idx) > 0 ? Math.floor(Number(idx)) : 0;
+  const cleanPwd = cleanSharePwd(pwd);
   if (surl && /^[a-zA-Z0-9_-]{6,50}$/.test(surl)) {
     const cleanDir = (dirPath || "").trim().replace(/^\/+/, "");
+    if (cleanPwd) {
+      if (cleanDir) {
+        const kDirTok = `k${String(surl.length).padStart(2, "0")}${String(cleanPwd.length).padStart(2, "0")}${idxNum}_${surl}${cleanPwd}${toBase64Url(cleanDir)}`;
+        if (kDirTok.length <= 64) return kDirTok;
+      }
+      const kTok = `k${String(surl.length).padStart(2, "0")}${String(cleanPwd.length).padStart(2, "0")}${idxNum}_${surl}${cleanPwd}`;
+      if (kTok.length <= 64) return kTok;
+    }
     if (cleanDir) {
       const b64Dir = toBase64Url(cleanDir);
       const folderTok = `f${String(surl.length).padStart(2, "0")}${idxNum}_${surl}${b64Dir}`;
@@ -2803,6 +3048,9 @@ export default {
       }
 
       const pathParam = url.searchParams.get("path") || "";
+      const pwdParam = cleanSharePwd(
+        url.searchParams.get("pwd") || url.searchParams.get("password") || url.searchParams.get("code") || ""
+      );
       const idxRaw = parseInt(url.searchParams.get("idx") || "0", 10);
       const fidParam = (url.searchParams.get("fid") || "").trim();
       const streamParams = new URLSearchParams();
@@ -2828,6 +3076,9 @@ export default {
           if (parsedTokens.dirPath && !pathParam) {
             streamParams.set("path", parsedTokens.dirPath);
           }
+          if (parsedTokens.pwd && !pwdParam) {
+            streamParams.set("pwd", parsedTokens.pwd);
+          }
         } else {
           streamParams.set("url", normalizedUrl);
         }
@@ -2836,6 +3087,7 @@ export default {
       }
 
       if (pathParam) streamParams.set("path", pathParam);
+      if (pwdParam) streamParams.set("pwd", pwdParam);
       if (Number.isFinite(idxRaw) && idxRaw > 0) streamParams.set("idx", String(idxRaw));
       if (fidParam) streamParams.set("fid", fidParam);
 
@@ -2858,6 +3110,9 @@ export default {
       }
 
       const pathParam = url.searchParams.get("path") || "";
+      const pwdParam = cleanSharePwd(
+        url.searchParams.get("pwd") || url.searchParams.get("password") || url.searchParams.get("code") || ""
+      );
       const isNonTeraBoxTarget =
         Boolean(parsePlatformAlias(surl)) ||
         isPixeldrainUrl(surl) ||
@@ -2870,7 +3125,7 @@ export default {
         : surl;
       const bypassCache = url.searchParams.get("fresh") === "1";
 
-      const result = await resolveTeraBoxStream(fullInput, env, ctx, bypassCache);
+      const result = await resolveTeraBoxStream(fullInput, env, ctx, bypassCache, pwdParam);
       const hasMeta = result.partial_metadata && (result.partial_metadata.title || result.partial_metadata.thumbnailUrl);
       if (!result.success && !result.requires_auth_api && hasMeta) {
         result.success = true;
@@ -3059,7 +3314,8 @@ export default {
           return new Response("OK", { status: 200 });
         }
 
-        const resolved = await resolveTeraBoxStream(extracted, env, ctx, false);
+        const msgPwd = extractSharePwdFromInput(extracted) || extractMessagePasscode(msg);
+        const resolved = await resolveTeraBoxStream(extracted, env, ctx, false, msgPwd);
         if (resolved?.requires_auth_api) {
           return new Response("OK", { status: 200 });
         }
@@ -3067,6 +3323,7 @@ export default {
         const tokens = parseSurlTokens(extracted);
         const surl = resolved?.surl || tokens?.shareToken || "";
         const dirPath = resolved?.dirPath || tokens?.dirPath || "";
+        const resolvedPwd = resolved?.pwd || msgPwd || "";
 
         let videoData = null;
         if (
@@ -3093,6 +3350,7 @@ export default {
           playerParams.set("title", title);
         }
         if (dirPath) playerParams.set("path", dirPath);
+        if (resolvedPwd) playerParams.set("pwd", resolvedPwd);
         if (Array.isArray(resolved?.videos) && resolved.videos.length > 1) {
           playerParams.set("list", "1");
         }
@@ -3111,7 +3369,7 @@ export default {
         const isPrivateChat = msg.chat?.type === "private";
         const compactSourceUrl =
           totalCount > 1 && /pixeldrain\.com\/l\//i.test(extracted) ? extracted : streamUrl;
-        const compactTok = encodeCompactStartToken({ surl, dirPath, streamUrl: compactSourceUrl });
+        const compactTok = encodeCompactStartToken({ surl, dirPath, streamUrl: compactSourceUrl, pwd: resolvedPwd });
         const channelBtnUrl = buildMiniAppDeepLink(compactTok, env);
         const btnText = totalCount > 1
           ? `🟢 ▶️ WATCH PLAYLIST (${totalCount} VIDEOS) 🍿`

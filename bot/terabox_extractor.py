@@ -299,6 +299,61 @@ def extract_share_path(share_url: str) -> str:
     return ""
 
 
+def _clean_share_password(raw_pwd: str) -> str:
+    """Validates and sanitizes TeraBox extraction passcode strings."""
+    cleaned = re.sub(r"\s+", "", str(raw_pwd or "").strip())
+    if cleaned and re.fullmatch(r"[A-Za-z0-9_-]{1,16}", cleaned):
+        return cleaned
+    return ""
+
+
+def extract_share_password(share_url: str) -> str:
+    """Extracts TeraBox share passcode from URL query/fragment (?pwd=... / ?password=... / #pwd=...)."""
+    if not share_url:
+        return ""
+    try:
+        parsed = urllib.parse.urlparse(share_url)
+        for raw_qs in (parsed.query, parsed.fragment):
+            if not raw_qs:
+                continue
+            qs = urllib.parse.parse_qs(raw_qs)
+            for key in ("pwd", "password", "passcode", "code"):
+                if key in qs and qs[key]:
+                    cand = _clean_share_password(qs[key][0])
+                    if cand:
+                        return cand
+    except Exception:
+        pass
+    return ""
+
+
+def extract_password_from_message_text(text: str) -> str:
+    """Extracts explicit extraction password/passcode (e.g. 'Password: 1234', 'Passport 1234') from caption text."""
+    if not text:
+        return ""
+    cleaned_text = re.sub(r"https?://[^\s<>\"']+", " ", text)
+    m = re.search(
+        r"(?:pass(?:word|code|port)?|pwd|extraction\s*code|extract\s*code|code)\s*[:=\-]?\s*([A-Za-z0-9_-]{2,16})\b",
+        cleaned_text,
+        re.I,
+    )
+    return _clean_share_password(m.group(1)) if m else ""
+
+
+def inject_share_password(share_url: str, pwd: str) -> str:
+    """Attaches ?pwd=<code> cleanly to a share URL if not already present."""
+    clean_pwd = _clean_share_password(pwd)
+    if not share_url or not clean_pwd or extract_share_password(share_url):
+        return share_url
+    try:
+        parsed = urllib.parse.urlparse(share_url)
+        qs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+        qs.append(("pwd", clean_pwd))
+        return urllib.parse.urlunparse(parsed._replace(query=urllib.parse.urlencode(qs)))
+    except Exception:
+        return share_url
+
+
 def extract_all_urls(text: str) -> List[str]:
     """Finds and deduplicates all verified TeraBox/DiskWala/shortener HTTP(S) URLs in exact text order."""
     if not text:
@@ -1129,10 +1184,10 @@ class TeraBoxExtractor:
             self.last_diagnostics.append(f"ImgBasket err: {type(e).__name__}: {e}")
             return {"success": False, "platform": "imgbasket", "message": "Failed to resolve ImgBasket link."}
 
-    def resolve_via_worker_engine(self, surl_or_url: str) -> Optional[Dict[str, Any]]:
+    def resolve_via_worker_engine(self, surl_or_url: str, pwd: str = "") -> Optional[Dict[str, Any]]:
         """
         Primary Engine for Cloud & Datacenter Deployments (Render / Koyeb / VPS):
-        Queries the Cloudflare Edge Worker API (preserving full folder URL/path) and parses ALL returned videos.
+        Queries the Cloudflare Edge Worker API (preserving full folder URL/path and passcode) and parses ALL returned videos.
         """
         if not self.worker_url:
             self.last_diagnostics.append("Worker Engine skipped: worker_url is empty")
@@ -1140,6 +1195,7 @@ class TeraBoxExtractor:
 
         _, share_token, _ = self.parse_surl_pair(surl_or_url)
         dir_path = extract_share_path(surl_or_url)
+        eff_pwd = _clean_share_password(pwd) or extract_share_password(surl_or_url)
 
         if parse_platform_alias(surl_or_url) or is_pixeldrain_url(surl_or_url) or is_catbox_album_url(surl_or_url) or is_imgbasket_url(surl_or_url) or is_diskwala_url(surl_or_url):
             target = surl_or_url
@@ -1153,6 +1209,8 @@ class TeraBoxExtractor:
         t0 = time.time()
         try:
             endpoint = f"{self.worker_url}/api/resolve?surl={urllib.parse.quote(target, safe='')}"
+            if eff_pwd:
+                endpoint += f"&pwd={urllib.parse.quote(eff_pwd, safe='')}"
             logger.info(f"[TeraBoxExtractor] Resolving via Edge Worker: {endpoint}")
             resp = requests.get(endpoint, headers={"User-Agent": DEFAULT_HEADERS["User-Agent"]}, timeout=18)
             elapsed = time.time() - t0
@@ -1292,13 +1350,17 @@ class TeraBoxExtractor:
             logger.warning(f"[TeraBoxExtractor] HighSpeed Engine notice: {e}")
         return None, False
 
-    def resolve_via_direct_scraper(self, short_token: str, dir_path: str = "") -> Optional[Dict[str, Any]]:
+    def resolve_via_direct_scraper(self, short_token: str, dir_path: str = "", pwd: str = "") -> Optional[Dict[str, Any]]:
         """
         Tertiary Fallback: Queries verified working TeraBox mirrors (1024terabox.com first, then teraboxapp.com / terabox.app)
-        via /share/list supporting folders, dir_path, and all 20+ video thumbnails & sizes.
+        via /share/list + /share/verify (supporting passcode unlock + default '1234' fallback) and multi-video folders.
         """
         if not short_token:
             return None
+
+        explicit_pwd = _clean_share_password(pwd)
+        default_pwd = _clean_share_password(os.getenv("DEFAULT_TERABOX_PWD", "1234")) or "1234"
+        unlock_pwd = explicit_pwd or default_pwd
 
         hosts_to_try = ["1024terabox.com", "teraboxapp.com", "teraboxlink.com", "www.terabox.app"]
         cookie_candidates = self.ndus_pool[:3] if self.ndus_pool else [""]
@@ -1344,6 +1406,52 @@ class TeraBoxExtractor:
                                 if host == "www.terabox.app":
                                     continue
 
+                        def verify_share_pwd(passcode: str) -> bool:
+                            if not passcode or not hasattr(sess, "post"):
+                                return False
+                            api_host = f"www.{host}" if host == "1024terabox.com" else host
+                            clean_short = short_token[1:] if short_token.startswith("1") and len(short_token) >= 23 else short_token
+                            for surl_try in (clean_short, f"1{clean_short}"):
+                                v_params = {
+                                    "app_id": "250528",
+                                    "web": "1",
+                                    "channel": "dubox",
+                                    "clienttype": "0",
+                                    "surl": surl_try,
+                                }
+                                if js_token:
+                                    v_params["jsToken"] = js_token
+                                v_url = f"https://{api_host}/share/verify?{urllib.parse.urlencode(v_params)}"
+                                if self.worker_url and not ndus_tok and host == "www.terabox.app":
+                                    continue
+                                try:
+                                    vr = sess.post(
+                                        v_url,
+                                        data={"pwd": passcode, "vcode": "", "vcode_str": ""},
+                                        headers={
+                                            "Referer": referer_url,
+                                            "Origin": f"https://{api_host}",
+                                            "Content-Type": "application/x-www-form-urlencoded",
+                                            "X-Requested-With": "XMLHttpRequest",
+                                        },
+                                        timeout=6,
+                                    )
+                                    if vr.status_code == 200:
+                                        vj = vr.json()
+                                        v_errno = int(vj.get("errno", -1))
+                                        if v_errno == 0:
+                                            randsk_val = str(vj.get("randsk") or "")
+                                            if randsk_val:
+                                                for cd in (f".{host}", f".{api_host}", ".1024terabox.com", ".terabox.app"):
+                                                    sess.cookies.set("randsk", randsk_val, domain=cd)
+                                                    sess.cookies.set("BDCLND", randsk_val, domain=cd)
+                                            return True
+                                        if v_errno != -9:
+                                            return False
+                                except Exception:
+                                    return False
+                            return False
+
                         def fetch_list(path_arg: str = "") -> Optional[Dict[str, Any]]:
                             params = {
                                 "app_id": "250528",
@@ -1382,8 +1490,14 @@ class TeraBoxExtractor:
                                     continue
                             return None
 
+                        if explicit_pwd:
+                            verify_share_pwd(explicit_pwd)
                         data = fetch_list(dir_path)
                         data_errno = data.get("errno") if isinstance(data, dict) else None
+                        if (not data or data_errno is None or int(data_errno) != 0 or not data.get("list")) and not explicit_pwd:
+                            if verify_share_pwd(unlock_pwd):
+                                data = fetch_list(dir_path)
+                                data_errno = data.get("errno") if isinstance(data, dict) else None
                         if not data or data_errno is None or int(data_errno) != 0 or not data.get("list"):
                             self.last_diagnostics.append(f"{host} share/list empty (errno={data_errno})")
                             continue
@@ -1415,7 +1529,7 @@ class TeraBoxExtractor:
                     logger.warning(f"[TeraBoxExtractor] Direct scraper ({host}) notice: {e}")
         return last_meta_res
 
-    def get_video_stream(self, share_url: str) -> Dict[str, Any]:
+    def get_video_stream(self, share_url: str, pwd: str = "") -> Dict[str, Any]:
         """
         Main orchestrator: Resolves any TeraBox/DiskWala link (or multi-video folder) into metadata & streamable links.
         Guarded with strict SSRF protection and domain allowlisting.
@@ -1497,19 +1611,22 @@ class TeraBoxExtractor:
         if not raw_token:
             raw_token, share_token, short_token = self.parse_surl_pair(share_url)
         dir_path = extract_share_path(clean_url) or extract_share_path(share_url)
+        share_pwd = _clean_share_password(pwd) or extract_share_password(clean_url) or extract_share_password(share_url)
 
         surl_masked = f"{raw_token[:3]}***{raw_token[-3:]}" if raw_token and len(raw_token) > 6 else "***"
-        logger.info(f"[TeraBoxExtractor] Processing safe surl token: {surl_masked} (dir={bool(dir_path)})")
+        logger.info(f"[TeraBoxExtractor] Processing safe surl token: {surl_masked} (dir={bool(dir_path)}, pwd={bool(share_pwd)})")
 
         meta_fallback: Optional[Dict[str, Any]] = None
         worker_failed_hard = False
         # Step 1: Primary Cloudflare Edge Worker Engine
         if share_token or clean_url:
             worker_input = clean_url if (clean_url.startswith("http") and dir_path) else (clean_url if clean_url.startswith("http") else share_token)
-            worker_res = self.resolve_via_worker_engine(worker_input)
+            worker_res = self.resolve_via_worker_engine(worker_input, pwd=share_pwd)
             if worker_res and worker_res.get("success") and (worker_res.get("stream_url") or worker_res.get("hls_url")):
                 worker_res["surl"] = worker_res.get("surl") or share_token or raw_token
                 worker_res["dir_path"] = worker_res.get("dir_path") or dir_path
+                if share_pwd:
+                    worker_res["pwd"] = share_pwd
                 return worker_res
             if worker_res and worker_res.get("metadata_only"):
                 meta_fallback = worker_res
@@ -1533,10 +1650,12 @@ class TeraBoxExtractor:
 
         # Step 3: Direct 1024terabox.com/share/list Scraper (returns full folder file list + thumbnails + sizes)
         if short_token:
-            direct_res = self.resolve_via_direct_scraper(short_token, dir_path)
+            direct_res = self.resolve_via_direct_scraper(short_token, dir_path, pwd=share_pwd)
             if direct_res and direct_res.get("success") and (direct_res.get("stream_url") or direct_res.get("hls_url")):
                 direct_res["surl"] = share_token or raw_token
                 direct_res["dir_path"] = dir_path
+                if share_pwd:
+                    direct_res["pwd"] = share_pwd
                 return direct_res
             if direct_res and direct_res.get("metadata_only") and not meta_fallback:
                 meta_fallback = direct_res

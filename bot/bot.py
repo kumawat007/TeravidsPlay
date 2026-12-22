@@ -113,6 +113,9 @@ from terabox_extractor import (
     TeraBoxExtractor,
     is_terabox_url,
     extract_all_urls,
+    extract_password_from_message_text,
+    extract_share_password,
+    inject_share_password,
     is_direct_video_url,
     is_public_ip_host,
     extract_all_direct_video_urls,
@@ -480,11 +483,23 @@ def encode_compact_start_token(
     dir_path: str = "",
     idx: Optional[int] = None,
     stream_url: str = "",
+    pwd: str = "",
 ) -> str:
     """Encodes video parameters into a <=64-char [A-Za-z0-9_-] Telegram start/startapp payload."""
     idx_num = idx if (idx is not None and idx > 0) else 0
+    clean_pwd = re.sub(r"\s+", "", (pwd or "").strip())
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,16}", clean_pwd):
+        clean_pwd = ""
     if surl and re.fullmatch(r"[A-Za-z0-9_-]{6,50}", surl):
         clean_dir = (dir_path or "").strip().lstrip("/")
+        if clean_pwd:
+            if clean_dir:
+                k_dir_tok = f"k{len(surl):02d}{len(clean_pwd):02d}{idx_num}_{surl}{clean_pwd}{_b64url_encode(clean_dir)}"
+                if len(k_dir_tok) <= 64:
+                    return k_dir_tok
+            k_tok = f"k{len(surl):02d}{len(clean_pwd):02d}{idx_num}_{surl}{clean_pwd}"
+            if len(k_tok) <= 64:
+                return k_tok
         if clean_dir:
             b64_dir = _b64url_encode(clean_dir)
             tok = f"f{len(surl):02d}{idx_num}_{surl}{b64_dir}"
@@ -553,6 +568,19 @@ def decode_compact_start_token(payload: str) -> Dict[str, Any]:
             parts = tok.split("_", 2)
             if len(parts) == 3 and parts[1].isdigit():
                 return {"surl": parts[2], "idx": int(parts[1])}
+        if tok.startswith("k"):
+            m_k = re.fullmatch(r"k(\d{2})(\d{2})(\d+)_(.+)", tok)
+            if m_k:
+                surl_len = int(m_k.group(1))
+                pwd_len = int(m_k.group(2))
+                idx_val = int(m_k.group(3))
+                rest = m_k.group(4)
+                if surl_len > 0 and pwd_len > 0 and len(rest) >= surl_len + pwd_len:
+                    surl_val = rest[:surl_len]
+                    pwd_val = rest[surl_len : surl_len + pwd_len]
+                    dir_b64 = rest[surl_len + pwd_len :]
+                    dir_val = "/" + _b64url_decode(dir_b64).lstrip("/") if dir_b64 else ""
+                    return {"surl": surl_val, "pwd": pwd_val, "dir_path": dir_val, "idx": idx_val}
         if tok.startswith("f"):
             m_f = re.fullmatch(r"f(\d{2})(\d+)_(.+)", tok)
             if m_f:
@@ -636,6 +664,8 @@ def build_player_url_from_compact_token(payload: str) -> str:
         params = [f"v={urllib.parse.quote(info['surl'], safe='')}"]
         if info.get("dir_path"):
             params.append(f"path={urllib.parse.quote(info['dir_path'], safe='')}")
+        if info.get("pwd"):
+            params.append(f"pwd={urllib.parse.quote(info['pwd'], safe='')}")
         if info.get("idx", 0) > 0:
             params.append(f"idx={info['idx']}")
         return f"{base}/?{'&'.join(params)}"
@@ -660,6 +690,7 @@ def build_channel_markup(
     playlist_count: int = 1,
     is_summary: bool = False,
     for_channel: bool = True,
+    pwd: str = "",
 ) -> tuple[types.InlineKeyboardMarkup, str]:
     """Builds Mini App buttons (web_app in private DMs; Bot/MiniApp deep-link URL in channels)."""
     markup = types.InlineKeyboardMarkup(row_width=1)
@@ -668,6 +699,8 @@ def build_channel_markup(
         params: List[str] = [f"v={urllib.parse.quote(surl, safe='')}"]
         if dir_path:
             params.append(f"path={urllib.parse.quote(dir_path, safe='')}")
+        if pwd:
+            params.append(f"pwd={urllib.parse.quote(pwd, safe='')}")
         if playlist_count > 1:
             params.append("list=1")
         if idx is not None and idx >= 0 and not is_summary:
@@ -701,6 +734,7 @@ def build_channel_markup(
             dir_path=dir_path,
             idx=0 if is_summary else idx,
             stream_url=stream_url,
+            pwd=pwd,
         )
         deep_link = build_miniapp_deep_link(compact_tok)
         markup.add(types.InlineKeyboardButton(text=watch_label, url=deep_link))
@@ -837,6 +871,7 @@ def publish_resolved_bundle(chat_id, data: Dict[str, Any], title_hint: str = "")
     """
     surl = data.get("surl") or ""
     dir_path = data.get("dir_path") or ""
+    share_pwd = data.get("pwd") or ""
     videos = data.get("videos") or []
 
     if not videos and (data.get("title") or surl):
@@ -867,6 +902,7 @@ def publish_resolved_bundle(chat_id, data: Dict[str, Any], title_hint: str = "")
             thumb=thumb_url or backup_thumb,
             dir_path=dir_path,
             for_channel=is_channel_chat,
+            pwd=share_pwd,
         )
         publish_card(
             chat_id,
@@ -903,6 +939,7 @@ def publish_resolved_bundle(chat_id, data: Dict[str, Any], title_hint: str = "")
             playlist_count=total,
             is_summary=True,
             for_channel=is_channel_chat,
+            pwd=share_pwd,
         )
         publish_card(
             chat_id,
@@ -940,6 +977,7 @@ def publish_resolved_bundle(chat_id, data: Dict[str, Any], title_hint: str = "")
                 playlist_count=total,
                 is_summary=False,
                 for_channel=is_channel_chat,
+                pwd=share_pwd,
             )
             publish_card(
                 chat_id,
@@ -996,14 +1034,16 @@ def handle_channel_post(message: types.Message):
         return
 
     title_hint = extract_title_hint_from_message(message, urls + direct_urls)
+    msg_pwd = extract_password_from_message_text((message.text or message.caption or ""))
     any_published = False
 
     for raw_url in urls:
-        surl_preview = extractor.parse_surl(raw_url) or ""
+        eff_url = inject_share_password(raw_url, msg_pwd) if (msg_pwd and not extract_share_password(raw_url)) else raw_url
+        surl_preview = extractor.parse_surl(eff_url) or ""
         masked_token = f"{surl_preview[:3]}***{surl_preview[-3:]}" if len(surl_preview) > 6 else "***"
         logger.info(f"Processing verified channel link: surl={masked_token}")
 
-        data = extractor.get_video_stream(raw_url)
+        data = extractor.get_video_stream(eff_url)
         if data.get("requires_auth_api"):
             plat = str(data.get("platform") or "restricted")
             logger.warning(f"Skipping {plat} channel post (requires API auth/limit): {data.get('message')}")
@@ -1026,7 +1066,7 @@ def handle_channel_post(message: types.Message):
         count = publish_resolved_bundle(message.chat.id, data, title_hint=title_hint)
         if count > 0:
             any_published = True
-            logger.info(f"Successfully published {count} card(s) to channel {message.chat.id}!")
+            logger.info(f"Successfully published {count} card(s) to configured channel ({_mask_channel_id(message.chat.id)})!")
 
     for direct_url in direct_urls:
         bundle = _build_direct_stream_bundle(direct_url, title_hint=title_hint)
@@ -1332,6 +1372,7 @@ def handle_private_post(message: types.Message):
         pass
 
     title_hint = extract_title_hint_from_message(message, urls + direct_urls)
+    msg_pwd = extract_password_from_message_text((message.text or message.caption or ""))
 
     try:
         for direct_url in direct_urls:
@@ -1346,11 +1387,12 @@ def handle_private_post(message: types.Message):
             publish_resolved_bundle(message.chat.id, bundle, title_hint=title_hint)
 
         for raw_url in urls:
-            surl_preview = extractor.parse_surl(raw_url) or ""
+            eff_url = inject_share_password(raw_url, msg_pwd) if (msg_pwd and not extract_share_password(raw_url)) else raw_url
+            surl_preview = extractor.parse_surl(eff_url) or ""
             masked_token = f"{surl_preview[:3]}***{surl_preview[-3:]}" if len(surl_preview) > 6 else "***"
             logger.info(f"Processing verified DM link: surl={masked_token}")
 
-            data = extractor.get_video_stream(raw_url)
+            data = extractor.get_video_stream(eff_url)
 
             # Handle auth/rate-limited hosts cleanly without redirecting externally
             if data.get("requires_auth_api"):
