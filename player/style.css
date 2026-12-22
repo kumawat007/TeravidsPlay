@@ -2554,8 +2554,7 @@ body.cinema-fullscreen-body .home-container {
   }
 
   .cinema-player-viewport {
-    position: fixed !important;
-    inset: 0 !important;
+    position: relative !important;
     height: 100vh !important;
     height: 100dvh !important;
     width: 100vw !important;
@@ -2567,7 +2566,6 @@ body.cinema-fullscreen-body .home-container {
     border-radius: 0 !important;
     max-height: 100vh !important;
     max-height: 100dvh !important;
-    z-index: 9999 !important;
   }
 
   .video-info-section {
