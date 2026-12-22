@@ -1877,17 +1877,17 @@ progress.splash-progress::-moz-progress-bar {
     touch-action: pan-y;
   }
 
+  .cinema-player-viewport.error-active {
+    aspect-ratio: auto;
+    height: auto;
+    min-block-size: min(280px, 64dvh);
+  }
+
   .cinema-player-viewport.gate-active {
     aspect-ratio: auto;
     height: auto;
     min-block-size: clamp(380px, 74dvh, 520px);
     max-height: none;
-  }
-
-  .cinema-player-viewport.error-active {
-    aspect-ratio: auto;
-    height: auto;
-    min-block-size: min(280px, 64dvh);
   }
 
   .channel-gate-card {
