@@ -753,9 +753,20 @@ progress.splash-progress::-moz-progress-bar {
   box-shadow: 0 10px 40px rgba(0, 0, 0, 0.9);
 }
 
-.cinema-player-viewport:fullscreen {
+.cinema-player-viewport.is-portrait-video {
+  height: min(84dvh, 720px);
+}
+
+.cinema-player-viewport:fullscreen,
+.cinema-player-viewport:-webkit-full-screen {
   width: 100vw;
+  width: 100dvw;
   height: 100vh;
+  height: 100dvh;
+  max-width: none;
+  max-inline-size: none;
+  max-height: 100dvh;
+  aspect-ratio: auto;
   border-radius: 0;
 }
 
@@ -1873,8 +1884,13 @@ progress.splash-progress::-moz-progress-bar {
 
   .cinema-player-viewport {
     height: auto;
-    aspect-ratio: 16 / 9;
+    aspect-ratio: var(--video-aspect, 16 / 9);
+    max-height: 76dvh;
     touch-action: pan-y;
+  }
+
+  .cinema-player-viewport.is-portrait-video {
+    max-height: 78dvh;
   }
 
   .cinema-player-viewport.error-active {
@@ -2087,7 +2103,7 @@ progress.splash-progress::-moz-progress-bar {
   }
 
   /* Portrait Mobile Settings Bottom Sheet (Never clipped by 16:9 viewport!) */
-  .cinema-player-viewport:not(.mobile-force-landscape):not(:fullscreen) .settings-popover {
+  .cinema-player-viewport:not(.mobile-force-landscape):not(:fullscreen):not(:-webkit-full-screen):not(.cinema-fullscreen-active) .settings-popover {
     position: fixed;
     inset-inline: 10px;
     inset-block-start: auto;
@@ -2101,7 +2117,7 @@ progress.splash-progress::-moz-progress-bar {
     box-shadow: 0 -10px 45px rgba(0, 0, 0, 0.92), 0 0 0 1px rgba(255, 255, 255, 0.14);
   }
 
-  .cinema-player-viewport:not(.mobile-force-landscape):not(:fullscreen) .settings-popover::before {
+  .cinema-player-viewport:not(.mobile-force-landscape):not(:fullscreen):not(:-webkit-full-screen):not(.cinema-fullscreen-active) .settings-popover::before {
     content: "";
     display: block;
     width: 36px;
@@ -2192,26 +2208,92 @@ progress.splash-progress::-moz-progress-bar {
   }
 
   .cinema-player-viewport.mobile-force-landscape .settings-popover,
+  .cinema-player-viewport.cinema-fullscreen-active .settings-popover,
+  .cinema-player-viewport:-webkit-full-screen .settings-popover,
   .cinema-player-viewport:fullscreen .settings-popover {
-    width: 240px;
-    right: 8px;
-    bottom: 52px;
+    position: absolute;
+    width: min(260px, calc(100% - 24px));
+    right: 10px;
+    bottom: 54px;
+    left: auto;
+    margin-inline: 0;
+    max-block-size: calc(100% - 72px);
   }
 }
 
 /* ==========================================================================
-   12. UNIVERSAL MOBILE VIDEO ROTATION (In-Player 90-Deg Cinema Rotation)
+   12. UNIVERSAL VERTICAL / HORIZONTAL FULLSCREEN & MOBILE ROTATION
    ========================================================================== */
+.cinema-player-viewport:fullscreen,
+.cinema-player-viewport:-webkit-full-screen,
+.cinema-player-viewport.cinema-fullscreen-active {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  width: 100dvw !important;
+  height: 100vh !important;
+  height: 100dvh !important;
+  max-width: none !important;
+  max-inline-size: none !important;
+  min-block-size: 0 !important;
+  max-height: 100dvh !important;
+  aspect-ratio: auto !important;
+  border-radius: 0 !important;
+  background: #000000 !important;
+  box-shadow: none !important;
+  z-index: 9999999 !important;
+}
+
+.cinema-player-viewport:fullscreen video,
+.cinema-player-viewport:-webkit-full-screen video,
+.cinema-player-viewport.cinema-fullscreen-active video,
+.cinema-player-viewport:fullscreen .video-poster-overlay,
+.cinema-player-viewport:-webkit-full-screen .video-poster-overlay,
+.cinema-player-viewport.cinema-fullscreen-active .video-poster-overlay {
+  width: 100% !important;
+  height: 100% !important;
+  max-height: 100dvh !important;
+}
+
+.cinema-player-viewport.cinema-fullscreen-active .player-overlay-top,
+.cinema-player-viewport:fullscreen .player-overlay-top {
+  padding-top: max(8px, env(safe-area-inset-top, 0px), var(--tg-viewport-safe-area-inset-top, 0px));
+  padding-inline: max(12px, env(safe-area-inset-left, 0px)) max(12px, env(safe-area-inset-right, 0px));
+}
+
+.cinema-player-viewport.cinema-fullscreen-active .player-overlay-bottom,
+.cinema-player-viewport:fullscreen .player-overlay-bottom {
+  padding-bottom: max(10px, env(safe-area-inset-bottom, 0px), var(--tg-viewport-safe-area-inset-bottom, 0px));
+  padding-inline: max(12px, env(safe-area-inset-left, 0px)) max(12px, env(safe-area-inset-right, 0px));
+}
+
+body.cinema-fullscreen-body {
+  overflow: hidden !important;
+}
+
+body.cinema-fullscreen-body .app-navbar,
+body.cinema-fullscreen-body .video-info-section,
+body.cinema-fullscreen-body .playlist-section,
+body.cinema-fullscreen-body .playlist-nav-bar,
+body.cinema-fullscreen-body .home-container {
+  display: none !important;
+}
+
 @media (max-width: 768px) {
   .cinema-player-viewport.mobile-force-landscape {
     position: fixed !important;
     top: 0 !important;
     left: 0 !important;
+    inset: 0 auto auto 0 !important;
     width: 100vh !important;
     width: 100dvh !important;
     height: 100vw !important;
     height: 100dvw !important;
-    max-height: 100dvw !important;
+    max-width: none !important;
+    max-inline-size: none !important;
+    min-block-size: 0 !important;
+    max-height: none !important;
+    aspect-ratio: auto !important;
     transform: rotate(90deg) translateY(-100%) !important;
     transform-origin: top left !important;
     z-index: 9999999 !important;
@@ -2224,7 +2306,16 @@ progress.splash-progress::-moz-progress-bar {
   .cinema-player-viewport.mobile-force-landscape .video-poster-overlay {
     width: 100% !important;
     height: 100% !important;
-    object-fit: contain !important;
+    max-height: none !important;
+  }
+
+  .cinema-player-viewport.mobile-force-landscape .player-overlay-top {
+    padding-inline: max(14px, env(safe-area-inset-top, 0px)) max(14px, env(safe-area-inset-bottom, 0px));
+  }
+
+  .cinema-player-viewport.mobile-force-landscape .player-overlay-bottom {
+    padding-inline: max(14px, env(safe-area-inset-top, 0px)) max(14px, env(safe-area-inset-bottom, 0px));
+    padding-bottom: max(10px, env(safe-area-inset-left, 0px));
   }
 
   body.mobile-rotated-active {
@@ -2463,13 +2554,20 @@ progress.splash-progress::-moz-progress-bar {
   }
 
   .cinema-player-viewport {
+    position: fixed !important;
+    inset: 0 !important;
     height: 100vh !important;
     height: 100dvh !important;
     width: 100vw !important;
     width: 100dvw !important;
+    max-width: none !important;
+    max-inline-size: none !important;
+    min-block-size: 0 !important;
+    aspect-ratio: auto !important;
     border-radius: 0 !important;
     max-height: 100vh !important;
     max-height: 100dvh !important;
+    z-index: 9999 !important;
   }
 
   .video-info-section {

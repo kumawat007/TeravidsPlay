@@ -1463,10 +1463,33 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   videoElement.addEventListener('timeupdate', updateScrubber);
+
+  let isPortraitVideo = false;
+
+  function resetVideoOrientationMeta() {
+    isPortraitVideo = false;
+    if (playerContainer) {
+      playerContainer.classList.remove('is-portrait-video');
+      playerContainer.style.removeProperty('--video-aspect');
+    }
+  }
+
+  function updateVideoOrientationMeta() {
+    const vw = videoElement.videoWidth || 0;
+    const vh = videoElement.videoHeight || 0;
+    if (!vw || !vh || !playerContainer) return;
+    const clampedAspect = Math.max(0.5, Math.min(2.35, vw / vh));
+    playerContainer.style.setProperty('--video-aspect', clampedAspect.toFixed(4));
+    isPortraitVideo = vh > vw * 1.05;
+    playerContainer.classList.toggle('is-portrait-video', isPortraitVideo);
+  }
+
   videoElement.addEventListener('loadedmetadata', () => {
     durationTimeElem.textContent = Number.isFinite(videoElement.duration) ? formatTime(videoElement.duration) : 'LIVE';
+    updateVideoOrientationMeta();
     checkResume();
   });
+  videoElement.addEventListener('resize', updateVideoOrientationMeta);
 
   function getScrubberPointer(e) {
     const touch = (e.touches && e.touches[0]) || (e.changedTouches && e.changedTouches[0]);
@@ -1857,75 +1880,208 @@ document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('#subviewFit .option-item').forEach(item => {
     item.addEventListener('click', () => {
       const f = item.getAttribute('data-fit');
-      const label = f === 'contain' ? 'Fit (16:9)' : (f === 'cover' ? 'Fill (Crop)' : 'Stretch');
+      const label = f === 'contain' ? 'Fit (Original)' : (f === 'cover' ? 'Fill (Crop)' : 'Stretch');
       setAspectMode(f, label);
       showSettingsMain(true);
     });
   });
 
-  // 13. Fullscreen Toggle & Mobile Screen Rotation
+  // 13. Fullscreen Toggle & Vertical/Horizontal Mobile Screen Rotation
   let isMobileLandscapeRotated = false;
+  let isCssFullscreen = false;
+
+  function isNativeFullscreenActive() {
+    return Boolean(document.fullscreenElement || document.webkitFullscreenElement || document.mozFullScreenElement);
+  }
+
+  function isAnyFullscreenActive() {
+    return isNativeFullscreenActive() || isCssFullscreen || isMobileLandscapeRotated;
+  }
+
+  function syncFullscreenIcon() {
+    if (!fullscreenIcon) return;
+    const active = isAnyFullscreenActive();
+    setSvgChildren(
+      fullscreenIcon,
+      active
+        ? [['path', { d: 'M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3' }]]
+        : [['path', { d: 'M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3' }]]
+    );
+    if (fullscreenBtn) {
+      fullscreenBtn.title = active ? 'Exit Fullscreen (F)' : 'Fullscreen (F)';
+      fullscreenBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+  }
+
+  function setCssFullscreen(active) {
+    isCssFullscreen = Boolean(active);
+    if (isCssFullscreen) {
+      playerContainer.classList.add('cinema-fullscreen-active');
+      document.body.classList.add('cinema-fullscreen-body');
+    } else {
+      playerContainer.classList.remove('cinema-fullscreen-active');
+      document.body.classList.remove('cinema-fullscreen-body');
+    }
+    syncFullscreenIcon();
+  }
 
   function setCssRotation(active) {
-    isMobileLandscapeRotated = active;
-    if (active) {
+    isMobileLandscapeRotated = Boolean(active);
+    if (isMobileLandscapeRotated) {
       playerContainer.classList.add('mobile-force-landscape');
       document.body.classList.add('mobile-rotated-active');
     } else {
       playerContainer.classList.remove('mobile-force-landscape');
       document.body.classList.remove('mobile-rotated-active');
     }
+    syncFullscreenIcon();
   }
 
-  function toggleFullscreen() {
-    const fsElem = document.fullscreenElement || document.webkitFullscreenElement;
-    if (!fsElem) {
-      if (isMobileLandscapeRotated) setCssRotation(false);
+  function isMobileDeviceViewport() {
+    return (
+      (typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 768px)').matches) ||
+      window.innerWidth <= 768
+    );
+  }
+
+  async function tryRequestNativeFullscreen() {
+    try {
       if (playerContainer.requestFullscreen) {
-        playerContainer.requestFullscreen().catch(() => {});
-      } else if (playerContainer.webkitRequestFullscreen) {
-        playerContainer.webkitRequestFullscreen();
-      } else if (videoElement.webkitEnterFullscreen) {
-        videoElement.webkitEnterFullscreen();
+        await playerContainer.requestFullscreen();
+        return true;
       }
-      setSvgChildren(fullscreenIcon, [
-        ['path', { d: 'M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3' }],
-      ]);
-    } else {
-      if (document.exitFullscreen) {
-        document.exitFullscreen().catch(() => {});
-      } else if (document.webkitExitFullscreen) {
+      if (playerContainer.webkitRequestFullscreen) {
+        playerContainer.webkitRequestFullscreen();
+        return Boolean(document.webkitFullscreenElement);
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  async function exitAllFullscreen() {
+    setCssRotation(false);
+    setCssFullscreen(false);
+    try {
+      if (document.exitFullscreen && document.fullscreenElement) {
+        await document.exitFullscreen().catch(() => {});
+      } else if (document.webkitExitFullscreen && document.webkitFullscreenElement) {
         document.webkitExitFullscreen();
       }
-      setSvgChildren(fullscreenIcon, [
-        ['path', { d: 'M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3' }],
-      ]);
+    } catch (e) {}
+    try {
+      const scrOrient = typeof screen !== 'undefined' ? screen.orientation : null;
+      if (scrOrient && typeof scrOrient.unlock === 'function') {
+        scrOrient.unlock();
+      }
+    } catch (e) {}
+    try {
+      if (tg && tg.isFullscreen && typeof tg.exitFullscreen === 'function') {
+        tg.exitFullscreen();
+      }
+    } catch (e) {}
+    syncFullscreenIcon();
+    showControls(3000);
+  }
+
+  async function toggleFullscreen() {
+    if (isAnyFullscreenActive()) {
+      await exitAllFullscreen();
+      return;
     }
+
+    try {
+      if (tg) {
+        tg.expand?.();
+        if (typeof tg.requestFullscreen === 'function') {
+          tg.requestFullscreen();
+        }
+      }
+    } catch (e) {}
+
+    const nativeEntered = await tryRequestNativeFullscreen();
+    if (!nativeEntered) {
+      setCssFullscreen(true);
+    }
+
+    if (isMobileDeviceViewport()) {
+      const targetLock = isPortraitVideo ? 'portrait' : 'landscape';
+      let orientationLocked = false;
+      const scrOrient = typeof screen !== 'undefined' ? screen.orientation : null;
+      if (scrOrient && typeof scrOrient.lock === 'function') {
+        try {
+          await scrOrient.lock(targetLock);
+          orientationLocked = true;
+        } catch (e) {}
+      }
+
+      if (!isPortraitVideo && !orientationLocked && window.innerHeight > window.innerWidth) {
+        // Fallback: force smooth 90deg horizontal fullscreen when WebView blocks orientation.lock()
+        setCssRotation(true);
+      } else {
+        setCssRotation(false);
+      }
+    }
+
+    syncFullscreenIcon();
+    showControls(3500);
   }
 
   if (fullscreenBtn) fullscreenBtn.addEventListener('click', toggleFullscreen);
 
   async function toggleVideoRotation() {
-    const nextState = !isMobileLandscapeRotated;
+    const currentlyHorizontal = isMobileLandscapeRotated || window.innerWidth > window.innerHeight;
+    const nextState = !currentlyHorizontal;
+    const scrOrient = typeof screen !== 'undefined' ? screen.orientation : null;
 
-    if (screen.orientation && screen.orientation.lock) {
+    if (scrOrient && typeof scrOrient.lock === 'function') {
       try {
-        await screen.orientation.lock(nextState ? 'landscape' : 'portrait');
-        isMobileLandscapeRotated = nextState;
-        showToast(nextState ? '🔄 Rotated to Landscape' : '📱 Rotated to Portrait');
+        await scrOrient.lock(nextState ? 'landscape' : 'portrait');
+        setCssRotation(false);
+        showToast(nextState ? '🔄 Landscape Mode' : '📱 Portrait Mode');
+        showControls(3500);
         return;
       } catch (err) {
         // Fallback to CSS virtual rotation
       }
     }
 
-    setCssRotation(nextState);
-    showToast(nextState ? '🔄 Landscape Mode Activated' : '📱 Portrait Mode Activated');
+    const toggleVirtual = !isMobileLandscapeRotated;
+    setCssRotation(toggleVirtual);
+    showToast(toggleVirtual ? '🔄 Landscape Fullscreen' : '📱 Portrait View');
     showControls(3500);
   }
 
   if (rotateBtn) rotateBtn.addEventListener('click', toggleVideoRotation);
   if (topRotateBtn) topRotateBtn.addEventListener('click', toggleVideoRotation);
+
+  function handleNativeFullscreenChange() {
+    if (!isNativeFullscreenActive()) {
+      if (isCssFullscreen) setCssFullscreen(false);
+      if (isMobileLandscapeRotated) setCssRotation(false);
+      try {
+        if (screen.orientation && screen.orientation.unlock) {
+          screen.orientation.unlock();
+        }
+      } catch (e) {}
+    }
+    syncFullscreenIcon();
+  }
+
+  document.addEventListener('fullscreenchange', handleNativeFullscreenChange);
+  document.addEventListener('webkitfullscreenchange', handleNativeFullscreenChange);
+  videoElement.addEventListener('webkitendfullscreen', handleNativeFullscreenChange);
+
+  if (typeof window.matchMedia === 'function') {
+    const landscapeMql = window.matchMedia('(orientation: landscape)');
+    const onOrientationChange = (ev) => {
+      if (ev.matches && isMobileLandscapeRotated) {
+        setCssRotation(false);
+      }
+    };
+    if (typeof landscapeMql.addEventListener === 'function') {
+      landscapeMql.addEventListener('change', onOrientationChange);
+    }
+  }
 
   // 14. Ultra Long-Press: 2X Speed & 4X Turbo Speed
   let pressTimer2x = null;
@@ -2562,6 +2718,7 @@ document.addEventListener('DOMContentLoaded', () => {
     hasRenderedVideoFrame = false;
     hasActivePosterImage = false;
     stopPosterFrameCapture();
+    resetVideoOrientationMeta();
     resetScrubberUi();
     setVideoPoster(poster);
     if (!url) {
@@ -2832,6 +2989,7 @@ document.addEventListener('DOMContentLoaded', () => {
     hasRenderedVideoFrame = false;
     hasActivePosterImage = false;
     stopPosterFrameCapture();
+    resetVideoOrientationMeta();
     resetScrubberUi();
     errorOverlay.style.display = 'none';
     if (playerContainer) playerContainer.classList.remove('error-active');
