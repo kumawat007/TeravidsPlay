@@ -43,6 +43,7 @@ html,
 body {
   width: 100%;
   min-height: 100%;
+  overflow-x: clip;
   background-color: var(--cinema-bg);
   color: var(--cinema-text);
   font-family: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -460,27 +461,115 @@ progress.splash-progress::-moz-progress-bar {
   }
 }
 
-@media (max-width: 560px) {
+@media (max-width: 600px) {
   .home-container {
-    padding: 14px max(12px, env(safe-area-inset-right, 0px)) max(22px, env(safe-area-inset-bottom, 0px), var(--tg-viewport-safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
+    align-items: flex-start;
+    padding: 12px max(12px, env(safe-area-inset-right, 0px)) max(26px, env(safe-area-inset-bottom, 0px), var(--tg-viewport-safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
   }
 
   .home-card {
-    padding: 22px 16px;
+    display: flex;
+    flex-direction: column;
+    padding: 18px 14px;
     border-radius: 20px;
   }
 
+  .vip-top-pill {
+    align-self: center;
+    font-size: 10px;
+    padding: 4px 10px;
+    margin-bottom: 10px;
+    letter-spacing: 0.4px;
+  }
+
+  .home-badge-icon {
+    margin-bottom: 8px;
+  }
+
+  .vip-emblem {
+    width: 50px;
+    height: 50px;
+    border-radius: 15px;
+  }
+
+  .vip-emblem img {
+    width: 28px;
+    height: 28px;
+  }
+
+  .home-title {
+    font-size: 1.32rem;
+    margin-bottom: 6px;
+  }
+
+  .home-cute-msg {
+    font-size: 13px;
+    line-height: 1.48;
+    margin-bottom: 14px;
+  }
+
+  .paste-form-box {
+    order: 1;
+    padding: 13px;
+    border-radius: 16px;
+    margin-bottom: 12px;
+  }
+
+  .paste-section-title {
+    font-size: 14px;
+    margin-bottom: 8px;
+  }
+
   .home-actions-row {
-    flex-direction: column;
-    gap: 9px;
+    order: 2;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 14px;
   }
 
   .home-action-btn {
     width: 100%;
+    padding: 10px;
+    font-size: 12.5px;
+    min-height: 44px;
+    border-radius: 12px;
+    gap: 6px;
   }
 
-  .paste-form-box {
-    padding: 14px;
+  .home-actions-row .btn-cf {
+    grid-column: 1 / -1;
+    min-height: 40px;
+  }
+
+  .vip-steps-grid {
+    order: 3;
+    grid-template-columns: 1fr;
+    gap: 7px;
+    margin-bottom: 14px;
+  }
+
+  .vip-step-item {
+    padding: 8px 11px;
+    border-radius: 12px;
+    gap: 9px;
+  }
+
+  .home-chips-row {
+    order: 4;
+    gap: 6px;
+    margin-bottom: 14px;
+  }
+
+  .home-chip {
+    font-size: 11px;
+    padding: 5px 10px;
+  }
+
+  .home-footer-meta {
+    order: 5;
+    padding-top: 12px;
+    font-size: 12px;
   }
 }
 
@@ -644,6 +733,7 @@ progress.splash-progress::-moz-progress-bar {
 .player-view-container {
   width: 100%;
   max-width: 100%;
+  overflow-x: clip;
   margin: 0;
   padding: 0;
 }
@@ -775,10 +865,11 @@ progress.splash-progress::-moz-progress-bar {
 
 @media (pointer: coarse) {
   .top-icon-btn::after,
-  .settings-close-btn::after {
+  .settings-close-btn::after,
+  .ctrl-btn::after {
     content: "";
     position: absolute;
-    inset: -5px;
+    inset: -6px;
   }
 }
 
@@ -1768,11 +1859,16 @@ progress.splash-progress::-moz-progress-bar {
 
   .app-navbar {
     min-block-size: calc(46px + max(env(safe-area-inset-top, 0px), var(--tg-viewport-safe-area-inset-top, 0px)) + var(--tg-viewport-content-safe-area-inset-top, 0px));
-    padding-inline: max(14px, env(safe-area-inset-left, 0px)) max(14px, env(safe-area-inset-right, 0px));
+    padding-inline: max(12px, env(safe-area-inset-left, 0px)) max(12px, env(safe-area-inset-right, 0px));
   }
 
   .nav-brand-title {
-    font-size: 16px;
+    font-size: 15.5px;
+  }
+
+  .nav-vip-badge {
+    font-size: 9.5px;
+    padding: 2px 6px;
   }
 
   .cinema-player-viewport {
@@ -1782,15 +1878,86 @@ progress.splash-progress::-moz-progress-bar {
   }
 
   .cinema-player-viewport.gate-active {
-    min-block-size: min(390px, 78dvh);
+    aspect-ratio: auto;
+    height: auto;
+    min-block-size: clamp(380px, 74dvh, 520px);
+    max-height: none;
   }
 
   .cinema-player-viewport.error-active {
-    min-block-size: min(300px, 68dvh);
+    aspect-ratio: auto;
+    height: auto;
+    min-block-size: min(280px, 64dvh);
   }
 
   .channel-gate-card {
-    padding: 18px 14px;
+    padding: 16px 14px;
+    border-radius: 16px;
+  }
+
+  .gate-lock-icon {
+    margin-bottom: 6px;
+  }
+
+  .gate-lock-icon svg {
+    width: 34px;
+    height: 34px;
+  }
+
+  .gate-title {
+    font-size: 16.5px;
+    margin-bottom: 6px;
+  }
+
+  .gate-subtitle {
+    font-size: 12.5px;
+    margin-bottom: 12px;
+  }
+
+  .gate-btn {
+    padding: 10px 14px;
+    font-size: 13px;
+    border-radius: 11px;
+  }
+
+  .error-card {
+    padding: 16px 14px;
+  }
+
+  .player-overlay-top {
+    height: 44px;
+    padding: 4px 10px;
+  }
+
+  .center-play-btn {
+    width: 54px;
+    height: 54px;
+  }
+
+  .center-play-btn svg {
+    width: 26px;
+    height: 26px;
+  }
+
+  .spinner {
+    width: 38px;
+    height: 38px;
+    border-width: 3px;
+  }
+
+  #loaderText {
+    font-size: 11.5px;
+    padding: 5px 12px;
+  }
+
+  .resume-toast {
+    bottom: 66px;
+    max-width: calc(100% - 28px);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 11.5px;
+    padding: 6px 12px;
   }
 
   /* Show Mobile Only Controls inside player */
@@ -1800,10 +1967,10 @@ progress.splash-progress::-moz-progress-bar {
 
   /* Scrubber Touch Targets for Mobile Fingers */
   .scrubber-container {
-    height: 30px;
-    padding: 12px 0;
+    height: 26px;
+    padding: 10px 0;
     touch-action: none;
-    margin-bottom: 2px;
+    margin-bottom: 0;
   }
 
   .scrubber-track {
@@ -1835,7 +2002,7 @@ progress.splash-progress::-moz-progress-bar {
     display: flex;
     align-items: center;
     gap: 2px;
-    flex-shrink: 0;
+    flex: 1 1 auto;
     min-inline-size: 0;
   }
 
@@ -1847,11 +2014,14 @@ progress.splash-progress::-moz-progress-bar {
     min-inline-size: 0;
   }
 
-  /* Control buttons preserve WCAG touch target height while fitting narrow phones */
+  /* Control buttons keep compact layout width while ::after ensures >=44px touch target */
   .ctrl-btn {
-    min-inline-size: 40px;
-    min-block-size: var(--target-size);
-    padding: 6px;
+    position: relative;
+    inline-size: 38px;
+    block-size: 38px;
+    min-inline-size: 38px;
+    min-block-size: 38px;
+    padding: 5px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1887,6 +2057,29 @@ progress.splash-progress::-moz-progress-bar {
     letter-spacing: -0.2px;
     white-space: nowrap;
     padding: 0 2px;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .playlist-nav-bar {
+    padding: 8px 10px;
+    gap: 8px;
+  }
+
+  .playlist-nav-btn {
+    padding: 7px 11px;
+    font-size: 12px;
+    min-height: 40px;
+  }
+
+  .playlist-position-badge {
+    font-size: 12px;
+  }
+
+  .video-creator-footer {
+    font-size: 12px;
+    gap: 6px 8px;
   }
 
   .top-video-title {
@@ -1958,10 +2151,25 @@ progress.splash-progress::-moz-progress-bar {
 
 /* Small mobile portrait screens (< 400px, down to 320px) */
 @media (max-width: 400px) {
+  .player-overlay-bottom {
+    padding: 0 6px max(5px, env(safe-area-inset-bottom, 0px), var(--tg-viewport-safe-area-inset-bottom, 0px));
+  }
+
+  .controls-row {
+    gap: 2px;
+  }
+
   .ctrl-btn {
     padding: 4px;
-    min-inline-size: 36px;
-    min-block-size: var(--target-size);
+    inline-size: 32px;
+    block-size: 34px;
+    min-inline-size: 32px;
+    min-block-size: 34px;
+  }
+
+  .ctrl-btn svg {
+    width: 17px;
+    height: 17px;
   }
 
   .ctrl-pill-btn {
@@ -1971,12 +2179,16 @@ progress.splash-progress::-moz-progress-bar {
 
   .controls-left,
   .controls-right {
-    gap: 1px;
+    gap: 0;
   }
 
   .time-display {
-    font-size: 10.5px;
+    font-size: 10px;
     margin-left: 2px;
+  }
+
+  .time-separator {
+    margin: 0 2px;
   }
 
   .cinema-player-viewport.mobile-force-landscape .settings-popover,

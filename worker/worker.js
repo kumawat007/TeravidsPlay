@@ -792,6 +792,23 @@ async function fetchShareDownloadDlinks({
   }
 }
 
+function cleanShareKey(raw = "") {
+  const cleaned = String(raw || "").trim();
+  if (!cleaned || cleaned.length < 4 || cleaned.length > 220) return "";
+  if (/[\s;,"'`\\<>]/.test(cleaned)) return "";
+  return /^[A-Za-z0-9%_~+./=-]{4,220}$/.test(cleaned) ? cleaned : "";
+}
+
+function isHlsStreamUrl(rawUrl = "") {
+  const lower = String(rawUrl || "").toLowerCase();
+  return (
+    lower.includes(".m3u8") ||
+    lower.includes("/hls") ||
+    lower.includes("m3u8_auto") ||
+    lower.includes("/share/streaming")
+  );
+}
+
 async function probeAuthenticatedHlsStream({
   baseHost = "https://www.1024terabox.com",
   uk = "",
@@ -800,6 +817,7 @@ async function probeAuthenticatedHlsStream({
   sign = "",
   timestamp = "",
   jsToken = "",
+  randsk = "",
   cookieHeader = "",
   timeoutMs = 5500,
 }) {
@@ -821,6 +839,7 @@ async function probeAuthenticatedHlsStream({
     if (sign) q.set("sign", sign);
     if (timestamp) q.set("timestamp", String(timestamp));
     if (jsToken) q.set("jsToken", jsToken);
+    if (randsk) q.set("randsk", String(randsk));
     const streamUrl = `${baseHost}/share/streaming?${q.toString()}`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -907,10 +926,11 @@ async function verifyTeraBoxSharePassword({
         return out;
       }
       if (errno === 0) {
-        const randskVal = String(data.randsk || jar.get("randsk") || jar.get("BDCLND") || "");
+        const randskVal = String(data.randsk || jar.get("randsk") || jar.get("BDCLND") || jar.get("BOXCLND") || "");
         if (randskVal) {
           jar.set("randsk", randskVal);
           jar.set("BDCLND", randskVal);
+          jar.set("BOXCLND", randskVal);
         }
         out.verified = true;
         out.randsk = randskVal;
@@ -1032,7 +1052,7 @@ async function resolveTeraBoxWithAccountCookie(
       root: "1",
     });
     if (jsToken) infoQuery.set("jsToken", jsToken);
-    const activeRandsk = jar.get("randsk") || jar.get("BDCLND") || "";
+    const activeRandsk = jar.get("randsk") || jar.get("BDCLND") || jar.get("BOXCLND") || "";
     if (activeRandsk) infoQuery.set("randsk", activeRandsk);
 
     const infoController = new AbortController();
@@ -1157,6 +1177,7 @@ async function resolveTeraBoxWithAccountCookie(
   // If caller already supplied an explicit passcode (?pwd=...), unlock BEFORE first info/list fetch
   const explicitPwd = cleanSharePwd(sharePwd);
   const autoFallbackPwd = cleanSharePwd(defaultPwd) || "1234";
+  let unlockedPwd = explicitPwd;
   if (explicitPwd) {
     const vExplicit = await verifyTeraBoxSharePassword({
       baseHost,
@@ -1207,6 +1228,7 @@ async function resolveTeraBoxWithAccountCookie(
     if (vAuto.wrongPwd) {
       result.wrongPwd = true;
     } else if (vAuto.verified) {
+      unlockedPwd = autoFallbackPwd;
       rawItems = [];
       if (!(await runShortUrlInfoStep())) return result;
       if (rawItems.length === 0 || dirPath || !rawItems.some((it) => isVideoShareEntry(it))) {
@@ -1222,7 +1244,8 @@ async function resolveTeraBoxWithAccountCookie(
   if (videoItems.length === 0) return result;
 
   const cookieHeader = formatJarCookieHeader(jar);
-  const randsk = jar.get("randsk") || jar.get("BDCLND") || "";
+  const randsk = cleanShareKey(jar.get("randsk") || jar.get("BDCLND") || jar.get("BOXCLND") || "");
+  if (unlockedPwd) result.pwd = unlockedPwd;
   const needDownloadCall = videoItems.some((it) => !it.dlink || !isAllowedProxyUrl(it.dlink));
 
   let dlRes = { dlinks: new Map(), authError: false, errno: null, rawError: "" };
@@ -1246,6 +1269,7 @@ async function resolveTeraBoxWithAccountCookie(
     }
   }
 
+  const isUnlockedShare = Boolean(unlockedPwd || sawPwdLock || randsk);
   const mapped = [];
   for (let idx = 0; idx < videoItems.length; idx += 1) {
     const it = videoItems[idx];
@@ -1254,7 +1278,8 @@ async function resolveTeraBoxWithAccountCookie(
     const thumb = rawThumb && isAllowedProxyUrl(rawThumb) ? rawThumb : "";
     let dlink = dlRes.dlinks.get(fsId) || (it.dlink && isAllowedProxyUrl(it.dlink) ? String(it.dlink) : "");
     let hlsUrl = "";
-    if (!dlink && idx === 0 && shareid && uk && fsId) {
+    // Always probe authenticated HLS on index 0 when dlink is absent OR when share required password unlock
+    if (idx === 0 && shareid && uk && fsId && (!dlink || isUnlockedShare)) {
       hlsUrl = await probeAuthenticatedHlsStream({
         baseHost,
         uk,
@@ -1263,7 +1288,9 @@ async function resolveTeraBoxWithAccountCookie(
         sign,
         timestamp,
         jsToken,
+        randsk,
         cookieHeader,
+        timeoutMs: dlink ? 3800 : 5500,
       });
     }
     mapped.push({
@@ -1274,6 +1301,7 @@ async function resolveTeraBoxWithAccountCookie(
       hls_url: hlsUrl,
       thumbnailUrl: thumb,
       cookieSlot,
+      ...(randsk ? { shareKey: randsk } : {}),
       workerFirst: true,
     });
   }
@@ -2248,7 +2276,7 @@ async function resolveTeraBoxStream(surlOrUrl, env = {}, ctx = null, bypassCache
   const { shareToken, shortToken, dirPath, pwd: urlPwd } = tokens;
   const sharePwd = cleanSharePwd(explicitPwd || urlPwd || "");
   const defaultPwd = cleanSharePwd(env.DEFAULT_TERABOX_PWD || "1234") || "1234";
-  const cacheKeyUrl = `https://teravidsplay-cache.internal/v2/resolve?surl=${encodeURIComponent(shareToken)}&dir=${encodeURIComponent(dirPath || "")}&pwd=${encodeURIComponent(sharePwd)}`;
+  const cacheKeyUrl = `https://teravidsplay-cache.internal/v3/resolve?surl=${encodeURIComponent(shareToken)}&dir=${encodeURIComponent(dirPath || "")}&pwd=${encodeURIComponent(sharePwd)}`;
 
   if (!bypassCache && typeof caches !== "undefined" && caches.default) {
     try {
@@ -2310,11 +2338,12 @@ async function resolveTeraBoxStream(surlOrUrl, env = {}, ctx = null, bypassCache
         Array.isArray(attempt.videos) &&
         attempt.videos.some((v) => v && (v.stream_url || v.hls_url));
       if (hasPlayable) {
+        const effectivePwd = attempt.pwd || sharePwd;
         const poolResult = {
           success: true,
           surl: shareToken,
           dirPath: dirPath || "",
-          ...(sharePwd ? { pwd: sharePwd } : {}),
+          ...(effectivePwd ? { pwd: effectivePwd } : {}),
           videos: attempt.videos,
           source: `terabox-account-pool-${slot + 1}`,
           debug: debugLogs,
@@ -2524,12 +2553,19 @@ async function resolveTeraBoxStream(surlOrUrl, env = {}, ctx = null, bypassCache
 /**
  * Fetches upstream response while enforcing SSRF allowlist on all redirect hops.
  */
-async function fetchAllowedUpstream(targetUrl, method = "GET", rangeHeader = null, env = {}, cookieSlot = -1) {
+async function fetchAllowedUpstream(targetUrl, method = "GET", rangeHeader = null, env = {}, cookieSlot = -1, shareKey = "") {
   const upstreamHeaders = new Headers();
-  const isPlaylistRequest = targetUrl.toLowerCase().includes(".m3u8") || targetUrl.includes("/hls");
+  const isPlaylistRequest = isHlsStreamUrl(targetUrl);
   const cleanRange = (rangeHeader || "").trim();
   if (cleanRange && cleanRange.length <= 64 && /^bytes=\d*-\d*$/i.test(cleanRange) && !isPlaylistRequest) {
     upstreamHeaders.set("Range", cleanRange);
+  }
+
+  let effectiveShareKey = cleanShareKey(shareKey);
+  if (!effectiveShareKey) {
+    try {
+      effectiveShareKey = cleanShareKey(new URL(targetUrl).searchParams.get("randsk") || "");
+    } catch (e) {}
   }
 
   const pool = getNdusPool(env);
@@ -2551,7 +2587,7 @@ async function fetchAllowedUpstream(targetUrl, method = "GET", rangeHeader = nul
     try {
       const h = new URL(u).hostname.toLowerCase();
       if (
-        ndus &&
+        (ndus || effectiveShareKey) &&
         hostMatchesList(h, [
           "terabox.com",
           "1024terabox.com",
@@ -2566,7 +2602,15 @@ async function fetchAllowedUpstream(targetUrl, method = "GET", rangeHeader = nul
           "teraboxcdn.com",
         ])
       ) {
-        upstreamHeaders.set("Cookie", `ndus=${ndus}; lang=en`);
+        const cookieParts = [];
+        if (ndus) cookieParts.push(`ndus=${ndus}`);
+        cookieParts.push("lang=en");
+        if (effectiveShareKey) {
+          cookieParts.push(`BDCLND=${effectiveShareKey}`);
+          cookieParts.push(`BOXCLND=${effectiveShareKey}`);
+          cookieParts.push(`randsk=${effectiveShareKey}`);
+        }
+        upstreamHeaders.set("Cookie", cookieParts.join("; "));
       } else {
         upstreamHeaders.delete("Cookie");
       }
@@ -2615,14 +2659,21 @@ async function fetchAllowedUpstream(targetUrl, method = "GET", rangeHeader = nul
 /**
  * Builds proxied streaming / download Response (handling HLS M3U8 rewrites, Range 206, images, and attachments).
  */
-async function serveProxiedMedia(request, workerOrigin, targetUrl, env = {}, cookieSlot = -1) {
+async function serveProxiedMedia(request, workerOrigin, targetUrl, env = {}, cookieSlot = -1, shareKey = "") {
+  let effectiveShareKey = cleanShareKey(shareKey);
+  if (!effectiveShareKey) {
+    try {
+      effectiveShareKey = cleanShareKey(new URL(targetUrl).searchParams.get("randsk") || "");
+    } catch (e) {}
+  }
   const range = request.headers.get("Range");
   const { upstreamResponse, finalUrl, errorStatus, errorBody } = await fetchAllowedUpstream(
     targetUrl,
     request.method === "HEAD" ? "HEAD" : "GET",
     range,
     env,
-    cookieSlot
+    cookieSlot,
+    effectiveShareKey
   );
 
   if (errorStatus) {
@@ -2636,10 +2687,21 @@ async function serveProxiedMedia(request, workerOrigin, targetUrl, env = {}, coo
   const cleanCt = rawCt.split(",")[0].trim();
   const contentType = cleanCt.toLowerCase();
   const isM3U8 =
-    finalUrl.toLowerCase().includes(".m3u8") ||
-    finalUrl.includes("/hls") ||
+    isHlsStreamUrl(finalUrl) ||
     contentType.includes("application/vnd.apple.mpegurl") ||
     contentType.includes("application/x-mpegurl");
+
+  // Guard against TeraBox /share/streaming returning JSON error bodies with HTTP 200
+  if (isM3U8 && (!upstreamResponse.ok || contentType.includes("application/json"))) {
+    try { await upstreamResponse.body?.cancel(); } catch (e) {}
+    return new Response(
+      JSON.stringify({ error: "Upstream HLS manifest unavailable." }),
+      {
+        status: upstreamResponse.ok ? 502 : upstreamResponse.status,
+        headers: { ...CORS_HEADERS, "Content-Type": "application/json", "Cache-Control": "no-cache, no-store" },
+      }
+    );
+  }
 
   // Block executable web document/script proxying to prevent Stored/Reflected XSS on Worker origin
   if (
@@ -2675,7 +2737,17 @@ async function serveProxiedMedia(request, workerOrigin, targetUrl, env = {}, coo
         headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
       });
     }
-    const ckQuery = Number.isInteger(cookieSlot) && cookieSlot >= 0 ? `&ck=${cookieSlot}` : "";
+    const trimmedPlaylist = originalText.trimStart();
+    if (!trimmedPlaylist.startsWith("#EXTM3U") && (trimmedPlaylist.startsWith("{") || isHlsStreamUrl(finalUrl))) {
+      return new Response(JSON.stringify({ error: "Upstream returned invalid HLS playlist." }), {
+        status: 502,
+        headers: { ...CORS_HEADERS, "Content-Type": "application/json", "Cache-Control": "no-cache, no-store" },
+      });
+    }
+    const ckParts = [];
+    if (Number.isInteger(cookieSlot) && cookieSlot >= 0) ckParts.push(`ck=${cookieSlot}`);
+    if (effectiveShareKey) ckParts.push(`rk=${encodeURIComponent(effectiveShareKey)}`);
+    const ckQuery = ckParts.length > 0 ? `&${ckParts.join("&")}` : "";
     const lines = originalText.split(/\r?\n/);
     const rewritten = lines.map((line) => {
       const trimmed = line.trim();
@@ -3482,6 +3554,7 @@ export default {
     try {
       const rawCk = url.searchParams.get("ck");
       const cookieSlot = rawCk !== null && /^\d+$/.test(rawCk) ? Math.min(Number(rawCk), 64) : -1;
+      const shareKey = cleanShareKey(url.searchParams.get("rk") || "");
 
       // Legacy ?dl=1 links now redirect directly into Web Player Stream instead of triggering a file download
       if (url.searchParams.get("dl") === "1") {
@@ -3489,9 +3562,10 @@ export default {
         const streamParams = new URLSearchParams({ stream: targetUrl });
         if (customFn) streamParams.set("title", customFn);
         if (cookieSlot >= 0) streamParams.set("ck", String(cookieSlot));
+        if (shareKey) streamParams.set("rk", shareKey);
         return Response.redirect(`${playerBase}/?${streamParams.toString()}`, 302);
       }
-      return await serveProxiedMedia(request, url.origin, targetUrl, env, cookieSlot);
+      return await serveProxiedMedia(request, url.origin, targetUrl, env, cookieSlot, shareKey);
     } catch (err) {
       return new Response(
         JSON.stringify({ error: "Gateway Stream Error", message: "Upstream media stream unavailable." }),

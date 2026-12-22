@@ -332,11 +332,26 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function toProxyUrl(rawUrl, cookieSlot = null) {
+  function isHlsStreamUrl(rawUrl = '') {
+    const lower = String(rawUrl || '').toLowerCase();
+    return (
+      lower.includes('.m3u8') ||
+      lower.includes('/hls?') ||
+      lower.includes('/hls/') ||
+      lower.includes('m3u8_auto') ||
+      lower.includes('/share/streaming')
+    );
+  }
+
+  function toProxyUrl(rawUrl, cookieSlot = null, shareKey = '') {
     if (!rawUrl || rawUrl.startsWith(WORKER_BASE)) return rawUrl;
     const params = new URLSearchParams({ url: rawUrl });
     if (cookieSlot !== null && cookieSlot !== undefined && Number.isInteger(Number(cookieSlot)) && Number(cookieSlot) >= 0) {
       params.set('ck', String(cookieSlot));
+    }
+    const cleanRk = String(shareKey || '').trim();
+    if (/^[A-Za-z0-9%_~+./=-]{4,220}$/.test(cleanRk)) {
+      params.set('rk', cleanRk);
     }
     return `${WORKER_BASE}/?${params.toString()}`;
   }
@@ -1742,7 +1757,12 @@ document.addEventListener('DOMContentLoaded', () => {
     if (opt.url) {
       const resumeAt = videoElement.currentTime || 0;
       const wasPlaying = !videoElement.paused;
-      const candidates = buildCandidatesForSingleUrl(opt.url, { workerFirst: Boolean(opt.workerFirst), cookieSlot: opt.cookieSlot });
+      const candidates = buildCandidatesForSingleUrl(opt.url, {
+        workerFirst: Boolean(opt.workerFirst),
+        cookieSlot: opt.cookieSlot,
+        shareKey: opt.shareKey || '',
+        forceHls: Boolean(opt.isHls),
+      });
       startCandidateQueue(candidates, resumeAt, wasPlaying);
       showToast(`Quality: ${opt.label}`);
     }
@@ -2210,8 +2230,8 @@ document.addEventListener('DOMContentLoaded', () => {
   function buildCandidatesForSingleUrl(rawUrl, opts = {}) {
     if (!isSafeHttpUrl(rawUrl)) return [];
     const list = [];
-    const isHls = rawUrl.includes('.m3u8') || rawUrl.includes('/hls?');
-    const proxied = toProxyUrl(rawUrl, opts.cookieSlot);
+    const isHls = Boolean(opts.forceHls) || isHlsStreamUrl(rawUrl);
+    const proxied = toProxyUrl(rawUrl, opts.cookieSlot, opts.shareKey);
     const sameOriginOrWorker = rawUrl.startsWith(WORKER_BASE) || rawUrl.startsWith(window.location.origin);
 
     // If Web Audio API MediaElementAudioSource is attached, Chrome mutes non-CORS streams permanently
@@ -2858,6 +2878,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const rawMp4 = vid.original_quality_url || vid.stream_url || vid.mp4_url_fast || vid.mp4_url_slow || '';
     const mp4Url = isSafeHttpUrl(rawMp4) ? rawMp4 : '';
+    const vidShareKey = String(vid.shareKey || '').trim();
     const qualityList = [];
     const seenQ = new Set();
     for (const e of hlsEntries) {
@@ -2867,8 +2888,10 @@ document.addEventListener('DOMContentLoaded', () => {
           id: `q-${e.label}`,
           label: e.label,
           url: e.url,
+          isHls: true,
           workerFirst: Boolean(vid.workerFirst),
           cookieSlot: vid.cookieSlot,
+          shareKey: vidShareKey,
         });
       }
     }
@@ -2877,8 +2900,10 @@ document.addEventListener('DOMContentLoaded', () => {
         id: 'q-mp4',
         label: 'Original MP4',
         url: mp4Url,
+        isHls: isHlsStreamUrl(mp4Url),
         workerFirst: Boolean(vid.workerFirst),
         cookieSlot: vid.cookieSlot,
+        shareKey: vidShareKey,
       });
     }
 
@@ -2893,15 +2918,35 @@ document.addEventListener('DOMContentLoaded', () => {
     const allCandidates = [];
     for (const e of hlsEntries.slice(0, 2)) {
       if (typeof Hls !== 'undefined' && Hls.isSupported()) {
-        allCandidates.push(...buildCandidatesForSingleUrl(e.url, { workerFirst: Boolean(vid.workerFirst), cookieSlot: vid.cookieSlot }));
+        allCandidates.push(
+          ...buildCandidatesForSingleUrl(e.url, {
+            workerFirst: Boolean(vid.workerFirst),
+            cookieSlot: vid.cookieSlot,
+            shareKey: vidShareKey,
+            forceHls: true,
+          })
+        );
       }
     }
     if (mp4Url) {
-      allCandidates.push(...buildCandidatesForSingleUrl(mp4Url, { workerFirst: Boolean(vid.workerFirst), cookieSlot: vid.cookieSlot }));
+      allCandidates.push(
+        ...buildCandidatesForSingleUrl(mp4Url, {
+          workerFirst: Boolean(vid.workerFirst),
+          cookieSlot: vid.cookieSlot,
+          shareKey: vidShareKey,
+        })
+      );
     }
     // Native HLS Safari fallback if Hls.js isn't supported
     if (allCandidates.length === 0 && hlsEntries[0]?.url) {
-      allCandidates.push(...buildCandidatesForSingleUrl(hlsEntries[0].url, { workerFirst: Boolean(vid.workerFirst), cookieSlot: vid.cookieSlot }));
+      allCandidates.push(
+        ...buildCandidatesForSingleUrl(hlsEntries[0].url, {
+          workerFirst: Boolean(vid.workerFirst),
+          cookieSlot: vid.cookieSlot,
+          shareKey: vidShareKey,
+          forceHls: true,
+        })
+      );
     }
 
     if (allCandidates.length === 0) {
